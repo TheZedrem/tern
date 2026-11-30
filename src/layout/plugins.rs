@@ -376,6 +376,7 @@ pub(super) mod tests {
     use crate::commands::FocusSidebar;
     use crate::config::PluginSettings;
     use crate::layout::sidebar::tests::{Rig, local_and_two_hosts, rig};
+    use crate::plugins::command::Command;
     use crate::plugins::panel::Item;
     use crate::plugins::tests::{
         Lab, grant, names, pids, run, settle, wait_for_events, wait_until,
@@ -630,6 +631,295 @@ pub(super) mod tests {
         rig.cx.executor().advance_clock(guard);
         rig.keys("enter");
         assert_eq!(state(&mut rig), (2, 0), "one activation confirms one split");
+    }
+
+    /// What the plugin of the button tests declares: it follows the
+    /// selected pane and may ask for both rights a split or edit needs.
+    const BUTTONS: &str = concat!(
+        "panels: [{ id: main, title: Main }]\n",
+        "rights: [pane_info, open_tab, edit_file]\n",
+        "follow_pane: true\n",
+    );
+
+    /// The file an edit button names. Its text must never reach the log.
+    const COMPOSE: &str = "/srv/web stack/compose.yml";
+
+    /// Longer than the 0.5 s Allow ignores after its bar appears.
+    const ALLOW_TAKES_CLICKS: std::time::Duration = std::time::Duration::from_millis(600);
+
+    /// A program that stays, so its split does too.
+    fn staying() -> Vec<String> {
+        vec![if cfg!(windows) { "cmd" } else { "sh" }.to_owned()]
+    }
+
+    fn split_button(revision: u64, confirm_on_click: bool) -> Command {
+        Command::OpenSplit {
+            argv: staying(),
+            title: "Logs".into(),
+            revision,
+            confirm_on_click,
+        }
+    }
+
+    fn edit_button(revision: u64, confirm_on_click: bool) -> Command {
+        Command::EditFile {
+            path: COMPOSE.into(),
+            confirm_on_click,
+            revision,
+        }
+    }
+
+    /// A click on a command button of plugin `actions`.
+    fn click(rig: &mut Rig<'_>, command: Command) {
+        rig.workspace.update_in(rig.cx, |workspace, window, cx| {
+            workspace.plugin_button("actions", command, window, cx);
+        });
+        rig.draw();
+    }
+
+    /// The revision of the target the plugin's panel has now.
+    fn target_revision(rig: &mut Rig<'_>) -> u64 {
+        rig.draw();
+        rig.workspace.read_with(rig.cx, |workspace, _| {
+            workspace.plugins.as_ref().unwrap().revision
+        })
+    }
+
+    /// The requests waiting on a bar.
+    fn waiting(rig: &mut Rig<'_>) -> usize {
+        rig.workspace.read_with(rig.cx, |workspace, _| {
+            workspace.plugins.as_ref().unwrap().requests.len()
+        })
+    }
+
+    fn has_bar(rig: &mut Rig<'_>, pane: LeafId) -> bool {
+        rig.workspace.update(rig.cx, |workspace, cx| {
+            workspace.request_bar(pane, cx).is_some()
+        })
+    }
+
+    /// The panes of the shown tab.
+    fn panes(rig: &mut Rig<'_>) -> usize {
+        rig.workspace.read_with(rig.cx, |workspace, _| {
+            workspace.tabs.active().root.leaves().len()
+        })
+    }
+
+    /// Whether `pane`'s file browser was made, which is where an edit of
+    /// a file on its machine goes.
+    fn has_file_browser(rig: &mut Rig<'_>, pane: LeafId) -> bool {
+        rig.workspace.read_with(rig.cx, |workspace, _| {
+            workspace
+                .sftp
+                .get(&pane)
+                .is_some_and(|views| views.files.is_some())
+        })
+    }
+
+    fn log_of_actions(rig: &mut Rig<'_>, host: &Entity<Host>) -> Vec<String> {
+        host.read_with(rig.cx, |host, _| {
+            host.log_of("actions").map(str::to_owned).collect()
+        })
+    }
+
+    /// The log's lines that say a `kind` button was carried out.
+    fn allowed(rig: &mut Rig<'_>, host: &Entity<Host>, kind: &str) -> usize {
+        let said = log_of_actions(rig, host);
+        let carried_out = said
+            .iter()
+            .filter(|line| line.contains(kind) && line.contains("allowed"));
+        carried_out.count()
+    }
+
+    /// Allow from the palette, on the focused pane's bar, once it takes
+    /// clicks.
+    fn allow(rig: &mut Rig<'_>) {
+        std::thread::sleep(ALLOW_TAKES_CLICKS);
+        rig.run(crate::commands::AllowPluginRequest);
+    }
+
+    /// Spec 0016, Command buttons, "One confirmation, where the plugin
+    /// chooses" [load-bearing]; spec 0019, AC8; T-113. An `edit_file`
+    /// button with `confirm_on_click: true` is carried out on its click
+    /// "at once, with no bar"; with it false "the click raises the Allow
+    /// bar on the source pane" and nothing is edited before Allow. Either
+    /// way a button of another target's revision does nothing (spec 0020,
+    /// AC6), and a panel update alone edits nothing (spec 0020, AC7). The
+    /// log gets "the same line … as a confirmed action", never the path.
+    #[gpui::test]
+    fn an_edit_button_is_confirmed_once_on_its_click_or_on_the_bar(cx: &mut TestAppContext) {
+        let lab = Lab::new("workspace-edit-button");
+        lab.plugin("actions", "stay", BUTTONS);
+        let mut rig = rig(&local_and_two_hosts(), cx);
+        let rights = [plugins::Right::PaneInfo, plugins::Right::EditFile];
+        let host = start(&mut rig, &lab, &[("actions", grant("stay", &rights, &[]))]);
+        rig.keys("ctrl-shift-s");
+        show(&mut rig, &panel("actions", "main"));
+        let local = target_revision(&mut rig);
+        rig.keys("alt-2");
+        let prod = target_revision(&mut rig);
+        assert_ne!(local, prod, "another pane is another target");
+        assert!(!has_file_browser(&mut rig, 2), "nothing was edited yet");
+
+        // The button arriving is no click, whatever it says.
+        let arrives = Action::SetPanel {
+            panel: "main".into(),
+            revision: Some(prod),
+            items: vec![Item::Button {
+                id: "edit-0".into(),
+                label: "Edit file 1".into(),
+                command: Some(edit_button(prod, true)),
+            }],
+        };
+        carry_out(&mut rig, "actions", arrives);
+        rig.cx.executor().advance_clock(crate::sidebar::CLICK_GUARD);
+        rig.draw();
+        assert!(
+            !has_file_browser(&mut rig, 2),
+            "a panel update edited a file"
+        );
+        assert_eq!(waiting(&mut rig), 0, "a panel update raised a bar");
+
+        // The local pane's button, clicked with `prod` selected.
+        for confirm_on_click in [true, false] {
+            click(&mut rig, edit_button(local, confirm_on_click));
+            assert_eq!(waiting(&mut rig), 0, "stale, {confirm_on_click}");
+            assert!(
+                !has_file_browser(&mut rig, 2),
+                "stale, {confirm_on_click}: edited on another target"
+            );
+        }
+        assert_eq!(allowed(&mut rig, &host, "edit_file"), 0);
+
+        // The bar: one request on the source pane, nothing before Allow.
+        click(&mut rig, edit_button(prod, false));
+        assert_eq!(waiting(&mut rig), 1);
+        assert!(has_bar(&mut rig, 2), "the bar isn't on the source pane");
+        assert!(!has_file_browser(&mut rig, 2), "edited before Allow");
+        assert_eq!(allowed(&mut rig, &host, "edit_file"), 0);
+        allow(&mut rig);
+        assert_eq!(waiting(&mut rig), 0);
+        assert!(has_file_browser(&mut rig, 2), "Allow edited nothing");
+        assert_eq!(allowed(&mut rig, &host, "edit_file"), 1);
+
+        // The click: carried out at once, with no bar.
+        show(&mut rig, &panel("actions", "main"));
+        rig.keys("alt-3");
+        let stage = target_revision(&mut rig);
+        assert_ne!(prod, stage);
+        assert!(!has_file_browser(&mut rig, 3));
+        click(&mut rig, edit_button(prod, true));
+        assert!(
+            !has_file_browser(&mut rig, 3),
+            "prod's button edited on stage"
+        );
+        assert_eq!(waiting(&mut rig), 0);
+        click(&mut rig, edit_button(stage, true));
+        assert_eq!(waiting(&mut rig), 0, "a confirmed click raised a bar");
+        assert!(!has_bar(&mut rig, 3));
+        assert!(has_file_browser(&mut rig, 3), "the click edited nothing");
+        assert_eq!(allowed(&mut rig, &host, "edit_file"), 2);
+
+        let said = log_of_actions(&mut rig, &host);
+        assert!(
+            !said
+                .iter()
+                .any(|line| line.contains(COMPOSE) || line.contains("compose.yml")),
+            "the log holds the path: {said:?}"
+        );
+    }
+
+    /// The same for `open_split` (spec 0019, AC8: Follow logs and Inspect
+    /// full JSON; spec 0020, AC2 and AC6): with `confirm_on_click: true`
+    /// one click opens one split with no bar; with it false the click
+    /// raises one bar on the source pane and the split opens on Allow.
+    /// Coming back to a pane is a new target: its old button is stale.
+    #[gpui::test]
+    fn a_split_button_is_confirmed_once_on_its_click_or_on_the_bar(cx: &mut TestAppContext) {
+        let lab = Lab::new("workspace-split-button");
+        lab.plugin("actions", "stay", BUTTONS);
+        let mut rig = rig(&local_and_two_hosts(), cx);
+        let rights = [plugins::Right::PaneInfo, plugins::Right::OpenTab];
+        let host = start(&mut rig, &lab, &[("actions", grant("stay", &rights, &[]))]);
+        rig.keys("ctrl-shift-s");
+        show(&mut rig, &panel("actions", "main"));
+        let before = target_revision(&mut rig);
+        rig.keys("alt-2");
+        let prod = target_revision(&mut rig);
+        rig.keys("alt-1");
+        let local = target_revision(&mut rig);
+        assert_ne!(before, local, "switching away kept the old target");
+
+        for stale in [before, prod] {
+            for confirm_on_click in [true, false] {
+                click(&mut rig, split_button(stale, confirm_on_click));
+                assert_eq!(
+                    (panes(&mut rig), waiting(&mut rig)),
+                    (1, 0),
+                    "revision {stale} of {local}, {confirm_on_click}"
+                );
+            }
+        }
+        assert_eq!(allowed(&mut rig, &host, "open_split"), 0);
+
+        click(&mut rig, split_button(local, false));
+        assert_eq!((panes(&mut rig), waiting(&mut rig)), (1, 1));
+        assert!(has_bar(&mut rig, 1), "the bar isn't on the source pane");
+        assert_eq!(allowed(&mut rig, &host, "open_split"), 0);
+        allow(&mut rig);
+        assert_eq!((panes(&mut rig), waiting(&mut rig)), (2, 0));
+        assert_eq!(allowed(&mut rig, &host, "open_split"), 1);
+
+        let now = target_revision(&mut rig);
+        click(&mut rig, split_button(now, true));
+        assert_eq!(
+            (panes(&mut rig), waiting(&mut rig)),
+            (3, 0),
+            "one click confirms one split, with no bar"
+        );
+        assert_eq!(allowed(&mut rig, &host, "open_split"), 2);
+    }
+
+    /// Command buttons: a button "needs the same right as the action";
+    /// spec 0019, AC8: "with the `open_tab` or `edit_file` right taken
+    /// away … nothing opens"; spec 0020, AC5. Wherever the button would
+    /// be confirmed, a click does nothing, and the log names the right.
+    #[gpui::test]
+    fn a_split_or_edit_button_without_its_right_does_nothing(cx: &mut TestAppContext) {
+        let lab = Lab::new("workspace-button-rights");
+        lab.plugin("actions", "stay", BUTTONS);
+        let mut rig = rig(&local_and_two_hosts(), cx);
+        let every = [
+            plugins::Right::PaneInfo,
+            plugins::Right::OpenTab,
+            plugins::Right::EditFile,
+        ];
+        let host = start(&mut rig, &lab, &[("actions", grant("stay", &every, &[]))]);
+        rig.keys("ctrl-shift-s");
+        show(&mut rig, &panel("actions", "main"));
+        rig.keys("alt-2");
+        let revoked = granted(&[("actions", grant("stay", &[plugins::Right::PaneInfo], &[]))]);
+        host.update(rig.cx, |host, cx| host.set_granted(revoked, cx));
+        let current = target_revision(&mut rig);
+        assert!(!has_file_browser(&mut rig, 2));
+
+        let buttons = [
+            ("edit_file", edit_button(current, true)),
+            ("edit_file", edit_button(current, false)),
+            ("open_tab", split_button(current, true)),
+            ("open_tab", split_button(current, false)),
+        ];
+        for (ix, (right, button)) in buttons.into_iter().enumerate() {
+            let what = format!("{button:?}");
+            click(&mut rig, button);
+            assert_eq!(waiting(&mut rig), 0, "{what}");
+            assert_eq!(panes(&mut rig), 1, "{what}");
+            assert!(!has_file_browser(&mut rig, 2), "{what}");
+            let said = log_of_actions(&mut rig, &host);
+            assert_eq!(said.len(), ix + 1, "{what}: {said:?}");
+            assert!(said[ix].contains(right), "{what}: {said:?}");
+            assert!(!said[ix].contains("allowed"), "{what}: {said:?}");
+        }
     }
 
     #[gpui::test]

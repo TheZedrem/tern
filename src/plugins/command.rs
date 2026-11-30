@@ -38,6 +38,8 @@ pub enum Command {
     },
     EditFile {
         path: String,
+        #[serde(default)]
+        confirm_on_click: bool,
         revision: u64,
     },
     OpenTab {
@@ -386,6 +388,63 @@ mod tests {
             }
             let command: Command = serde_json::from_value(value).unwrap();
             assert!(command.refusal().is_some());
+        }
+    }
+
+    /// The button's `confirm_on_click`, as `button` parses.
+    fn confirms(button: &serde_json::Value) -> Result<bool, serde_json::Error> {
+        match serde_json::from_value(button.clone())? {
+            Command::OpenSplit {
+                confirm_on_click, ..
+            }
+            | Command::EditFile {
+                confirm_on_click, ..
+            } => Ok(confirm_on_click),
+            other => panic!("{other:?} isn't a split or edit button"),
+        }
+    }
+
+    fn split_and_edit_buttons() -> [serde_json::Value; 2] {
+        [
+            serde_json::json!({"action":"open_split","argv":["docker","ps"],"title":"Shell","revision":27}),
+            serde_json::json!({"action":"edit_file","path":"/srv/base.yml","revision":27}),
+        ]
+    }
+
+    /// Command buttons, "One confirmation, where the plugin chooses"
+    /// [load-bearing]: an `open_split` or `edit_file` button confirms on
+    /// its click only "with `confirm_on_click: true`"; "with the field
+    /// omitted or false, the click raises the Allow bar".
+    #[test]
+    fn a_split_or_edit_button_confirms_on_its_click_only_when_it_says_so() {
+        for mut button in split_and_edit_buttons() {
+            let action = button["action"].clone();
+            assert!(!confirms(&button).unwrap(), "{action} with it omitted");
+            button["confirm_on_click"] = false.into();
+            assert!(!confirms(&button).unwrap(), "{action} with false");
+            button["confirm_on_click"] = true.into();
+            assert!(confirms(&button).unwrap(), "{action} with true");
+        }
+    }
+
+    /// The same: a plugin "can't pick neither", so a value that isn't a
+    /// boolean is no choice at all, and is never read as one.
+    #[test]
+    fn a_confirm_on_click_that_is_not_a_boolean_is_rejected() {
+        let not_booleans = [
+            serde_json::json!("true"),
+            serde_json::json!("false"),
+            serde_json::json!(1),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+            serde_json::json!([true]),
+            serde_json::json!({"value": true}),
+        ];
+        for mut button in split_and_edit_buttons() {
+            for value in &not_booleans {
+                button["confirm_on_click"] = value.clone();
+                assert!(confirms(&button).is_err(), "{button}");
+            }
         }
     }
 }

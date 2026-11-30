@@ -1,7 +1,7 @@
 ---
 status: implemented
 phase: 5
-tasks: [T-100, T-101, T-102, T-103]
+tasks: [T-100, T-101, T-102, T-103, T-113]
 related: [spec 0003, spec 0008, spec 0013, spec 0016, spec 0018, OQ-040]
 ---
 
@@ -24,7 +24,10 @@ controls are later decisions.
 
 The Docker plugin owns Docker behavior. Tern owns terminal panes and its
 Local/SFTP edit workflow. Spec 0016 exposes confirmed, target-bound split and file-edit buttons.
-A container summary opens first. Selecting an action shows its command before confirmation.
+A container summary opens first. Selecting an action shows its command
+on a button, and the click on that button is the confirmation: every
+Docker action is confirmed once, there, with no Allow bar after it
+(spec 0016, Command buttons; spec 0020 did this for Shell first).
 
 ### Flows
 
@@ -76,6 +79,11 @@ secrets. Editing uses the existing file-edit lifetime and protections.
 6. A remote file changed after download triggers the normal SFTP conflict
    check. An inaccessible remote path never opens a local namesake.
 7. Relaunching Tern after using Shell or Logs starts neither command.
+8. Follow logs and Inspect full JSON each open their split on one click
+   of the button that shows the command, and Edit file opens the editor
+   on one click of the button that shows the path: no Allow bar appears
+   on the pane. With the `open_tab` or `edit_file` right taken away, that
+   button is disabled and nothing opens.
 
 ## Open questions
 

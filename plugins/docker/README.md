@@ -23,17 +23,19 @@ Compose v2 on each machine whose inventory you want to see.
 ## Actions
 
 Select a container to inspect its state, health, image, ports, networks and mounts.
-Select **Shell** to review the executable. Clicking **Shell** beside the displayed
-command confirms it and opens a split immediately in builds supporting spec 0020.
-Tern 0.10.0 asks for **Allow** on the source pane. Submit another executable
+Select **Shell** to review the executable. Submit another executable
 in the shell field if the image lacks the default shell. **Follow logs** opens
 the latest 100 lines and streams new ones. **Inspect full JSON** opens complete
-inspection output, including any environment secrets. Each opens a confirmed
-terminal split. Closing the split leaves the container running.
+inspection output, including any environment secrets. Each shows its command
+on a button; clicking that button confirms it and opens a terminal split at
+once, with no second **Allow** on the pane. Closing the split leaves the
+container running.
 
 Select a Compose project to choose a configuration file in merge order.
 Local files open in the plain-text editor. SSH files use the Files sidebar's
-edit copy, upload settings and conflict prompts. Saving does not deploy.
+edit copy, upload settings and conflict prompts. Clicking the button that
+shows the file's path opens it; Tern versions before 0.12 ask for **Allow**
+on the pane as well. Saving does not deploy.
 
 ## Which engine is queried?
 

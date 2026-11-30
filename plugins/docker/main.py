@@ -113,7 +113,8 @@ def details(target, row, revision, shell, action, cache):
                 items.append(text("This file path cannot be opened safely."))
                 continue
             items.append({"type": "button", "id": f"edit-{index}", "label": f"Edit file {index + 1}",
-                          "command": {"action": "edit_file", "revision": revision, "path": path}})
+                          "command": {"action": "edit_file", "revision": revision, "path": path,
+                                      "confirm_on_click": True}})
         return items if row["_paths"] else [*items, text("Compose reported no source files.")]
     ident = row["_container"]
     if not isinstance(ident, str) or not re.fullmatch(r"[a-fA-F0-9]{1,64}", ident):
@@ -161,7 +162,7 @@ def details(target, row, revision, shell, action, cache):
         items.append(text("Full inspection includes environment variables."))
     items.append({"type": "button", "id": "confirm", "label": label, "command": {
         "action": "open_split", "title": title, "revision": revision, "argv": argv,
-        "confirm_on_click": action == "shell"}})
+        "confirm_on_click": True}})
     return items
 
 

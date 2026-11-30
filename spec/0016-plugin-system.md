@@ -1,7 +1,7 @@
 ---
 status: approved     # draft | approved | implemented
 phase: 5
-tasks: [T-064, T-065, T-066, T-067, T-068, T-069, T-070, T-071, T-096, T-097, T-098]
+tasks: [T-064, T-065, T-066, T-067, T-068, T-069, T-070, T-071, T-096, T-097, T-098, T-113]
 related: [spec 0001, spec 0004, spec 0005, spec 0009, spec 0013, spec 0018, threat model 0005, OQ-031 ✅, OQ-032 ✅, OQ-035 ✅, OQ-037]
 ---
 
@@ -199,9 +199,13 @@ nothing touching a terminal before the user saw and approved it.
   one `fill_command`, `run_command` or `open_tab`. Tern draws it as a
   command button: its label and, under it, all of the text or argv it
   carries, by the untrusted-text rules below, in the terminal's monospace
-  font. On an `open_split` preview with `confirm_on_click: true`, activation
-  confirms the displayed argv and opens the split immediately (spec 0020).
-  With the field omitted or false, the source pane shows the Allow bar.
+  font. **One confirmation, where the plugin chooses [load-bearing]**
+  (owner, 2026-11-26): on an `open_split` or `edit_file` button with
+  `confirm_on_click: true`, the click confirms the argv or path the
+  button shows and Tern carries it out at once, with no bar (spec 0020).
+  With the field omitted or false, the click raises the Allow bar on the
+  source pane. So a plugin picks, per button, the button or the bar; it
+  can't pick neither, and Tern draws both, with the whole command.
   A `fill_command` button is also approved by its click: Tern
   types the text without a bar, and Enter stays the user's. A click on a
   `run_command` or `open_tab` button raises the confirmation bar above,
@@ -275,6 +279,7 @@ nothing touching a terminal before the user saw and approved it.
    folder's manifest. A broken or oversized manifest, an `id` that differs
    from its folder, a `name` taken by another plugin, or an unknown `api`
    lists the plugin as unusable with the reason; it is never started.
+
 2. **Enable:** the Plugins tab shows the plugin's command line, rights and
    events; the user enables it, confirms the trusted-source warning, and
    ticks rights and events. No process starts, unless `start` is ticked:

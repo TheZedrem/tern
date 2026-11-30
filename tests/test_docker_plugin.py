@@ -209,7 +209,9 @@ class DockerActionTests(unittest.TestCase):
         commands = [item["command"] for item in frame["items"] if "command" in item]
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0]["action"], "open_split")
-        self.assertIs(commands[0].get("confirm_on_click", False), shell)
+        # Spec 0019, criterion 8: every action is confirmed once, on the
+        # button showing its command, so none of them raises the Allow bar.
+        self.assertIs(commands[0].get("confirm_on_click"), True)
         self.assertEqual(any(item["type"] == "input" for item in frame["items"]), shell)
         return commands[0]
 
@@ -284,6 +286,38 @@ class DockerActionTests(unittest.TestCase):
                      if item.get("command", {}).get("action") == "edit_file"]
             self.assertEqual([cmd["path"] for cmd in edits], self.paths)
             self.assertEqual([cmd["revision"] for cmd in edits], [41, 41])
+            for cmd in edits:
+                self.assertIs(cmd.get("confirm_on_click"), True, cmd["path"])
+
+    def test_every_split_and_edit_button_is_confirmed_by_its_click(self):
+        """Spec 0019, criterion 8 (T-113): Shell, Follow logs, Inspect full
+        JSON and Edit file each run on one click of the button that shows the
+        command or path, so no button the plugin sends may fall back to the
+        Allow bar."""
+        for target in [LOCAL, SSH]:
+            with self.subTest(target=target), open_panel(target, self.docker) as (send, view):
+                inventory = view("api-one")
+                frames = [inventory]
+                self.select(send, inventory, "api-one")
+                summary = view("work-bridge")
+                for label in ["Shell", "Follow logs", "Inspect full JSON"]:
+                    self.click(send, summary, label)
+                    preview = view("open_split")
+                    frames.append(preview)
+                    self.click(send, preview, "Back")
+                    summary = view("work-bridge")
+                    frames.append(summary)
+                self.click(send, summary, "Back")
+                self.select(send, view("work-stack"), "work-stack")
+                frames.append(view("edit_file"))
+                commands = [button["command"] for frame in frames for item in frame["items"]
+                            for button in [item, *item.get("buttons", [])] if "command" in button]
+                actions = [cmd["action"] for cmd in commands]
+                self.assertEqual(actions.count("open_split"), 3, actions)
+                self.assertEqual(actions.count("edit_file"), len(self.paths), actions)
+                for cmd in commands:
+                    self.assertIn(cmd["action"], ["open_split", "edit_file"])
+                    self.assertIs(cmd.get("confirm_on_click"), True, cmd)
 
 
 if __name__ == "__main__":

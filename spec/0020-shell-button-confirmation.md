@@ -17,7 +17,8 @@ The click on that preview should authorize one shell split.
 
 This amendment covers the Shell command preview in spec 0019. The first Shell
 button in the container summary opens that preview so the user can choose the
-executable. Other Docker actions retain their spec 0019 flows.
+executable. The other Docker actions followed later (spec 0019,
+criterion 8), and `edit_file` buttons can confirm the same way.
 
 ## Design
 

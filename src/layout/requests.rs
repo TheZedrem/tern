@@ -162,6 +162,11 @@ impl Workspace {
                 confirm_on_click: true,
                 ..
             } => self.open_plugin_split(pane, argv, title, window, cx),
+            Command::EditFile {
+                path,
+                confirm_on_click: true,
+                ..
+            } => self.edit_plugin_file(pane, path, window, cx),
             _ => {
                 self.ask(
                     plugin,
@@ -351,6 +356,40 @@ impl Workspace {
         }
     }
 
+    /// Opens `path` on `leaf`'s machine in the editor, through that
+    /// pane's file browser.
+    fn edit_plugin_file(
+        &mut self,
+        leaf: LeafId,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Outcome {
+        let Some(pane) = self.panes.get(&leaf).cloned() else {
+            return Outcome::NoPane;
+        };
+        if self
+            .sftp
+            .get(&leaf)
+            .is_none_or(|views| views.files.is_none())
+        {
+            let files = self.sidebar_files(leaf, &pane, window, cx);
+            self.sftp.entry(leaf).or_default().files = Some(files);
+        }
+        if let Some(files) = self.sftp.get(&leaf).and_then(|views| views.files.as_ref()) {
+            files
+                .view
+                .update(cx, |browser, cx| browser.edit_plugin_path(path, cx));
+        }
+        if pane.read(cx).profile().ssh && self.tabs.active().root.contains(leaf) {
+            self.tabs.focus(leaf);
+            self.hosted(window, cx).sidebar.update(cx, |sidebar, cx| {
+                sidebar.show(&crate::sidebar::PanelId::Files, cx)
+            });
+        }
+        Outcome::Allowed
+    }
+
     /// Does what the user allowed.
     fn carry_out(
         &mut self,
@@ -371,33 +410,7 @@ impl Workspace {
                 self.open_plugin_split(request.pane, argv, title, window, cx)
             }
             Asked::Command(Command::EditFile { path, .. }) => {
-                let Some(pane) = pane else {
-                    return Outcome::NoPane;
-                };
-                if self
-                    .sftp
-                    .get(&request.pane)
-                    .is_none_or(|views| views.files.is_none())
-                {
-                    let files = self.sidebar_files(request.pane, &pane, window, cx);
-                    self.sftp.entry(request.pane).or_default().files = Some(files);
-                }
-                if let Some(files) = self
-                    .sftp
-                    .get(&request.pane)
-                    .and_then(|views| views.files.as_ref())
-                {
-                    files
-                        .view
-                        .update(cx, |browser, cx| browser.edit_plugin_path(path, cx));
-                }
-                if pane.read(cx).profile().ssh && self.tabs.active().root.contains(request.pane) {
-                    self.tabs.focus(request.pane);
-                    self.hosted(window, cx).sidebar.update(cx, |sidebar, cx| {
-                        sidebar.show(&crate::sidebar::PanelId::Files, cx)
-                    });
-                }
-                Outcome::Allowed
+                self.edit_plugin_file(request.pane, path, window, cx)
             }
             Asked::Command(Command::OpenTab { argv }) => {
                 let profile = Profile {
