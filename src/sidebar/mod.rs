@@ -156,8 +156,11 @@ impl Sidebar {
     /// Adds `panel` in its place (spec 0018, Order): built-in panels in
     /// the order they register, then plugins' by plugin name, ignoring
     /// case, each plugin's in the order they register. A plugin can't
-    /// choose its place.
+    /// choose its place. A panel registered again takes the place of the
+    /// one with its ID, so a swapped plugin's title, icon and name show
+    /// (spec 0016, flow 1); what the sidebar shows doesn't change.
     pub fn register(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.panels.retain(|known| known.id != panel.id);
         let key = |panel: &Panel| panel.plugin.as_ref().map(|name| name.to_lowercase());
         let new = key(&panel);
         let at = self
@@ -485,6 +488,14 @@ mod tests {
         /// workspace, which registers the built-in panels.
         pub(crate) fn order(&self) -> Vec<PanelId> {
             self.panels.iter().map(|panel| panel.id.clone()).collect()
+        }
+
+        /// What the strip button and the header of panel `id` are drawn
+        /// from: its title and its plugin's name.
+        pub(crate) fn drawn_as(&self, id: &PanelId) -> Option<(String, Option<String>)> {
+            let panel = self.panels.iter().find(|panel| panel.id == *id)?;
+            let plugin = panel.plugin.as_ref().map(ToString::to_string);
+            Some((panel.title.to_string(), plugin))
         }
     }
 

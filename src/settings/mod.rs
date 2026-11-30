@@ -241,6 +241,13 @@ impl SettingsView {
         if let Some(host) = &host {
             // A plugin found, stopped or logging shows at once.
             subscriptions.push(cx.observe(host, |_, _, cx| cx.notify()));
+            // A plugin's folder swapped in the file manager shows when
+            // the user comes back (spec 0016, flow 1).
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && this.page == Page::Plugins {
+                    this.look_at_plugins(cx);
+                }
+            }));
         }
         let fields = [
             Field::FontSize,
@@ -658,6 +665,9 @@ impl Render for SettingsView {
                         this.quick = false;
                         if page == Page::Import {
                             this.look_for_imports(window, cx);
+                        }
+                        if page == Page::Plugins {
+                            this.look_at_plugins(cx);
                         }
                         this.search
                             .update(cx, |search, cx| search.set_value("", window, cx));

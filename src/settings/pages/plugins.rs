@@ -44,6 +44,14 @@ pub struct PluginFields {
 }
 
 impl SettingsView {
+    /// Reads the plugin folders again (spec 0016, flow 1, Looking
+    /// again), so a swapped plugin shows its new version.
+    pub(in crate::settings) fn look_at_plugins(&self, cx: &mut Context<Self>) {
+        if let Some(host) = &self.host {
+            host.update(cx, |host, cx| host.discover(cx));
+        }
+    }
+
     /// The plugins the host found; none before the first frame.
     fn listed_plugins(&self, cx: &gpui::App) -> Vec<ListedPlugin> {
         self.host
@@ -978,5 +986,129 @@ mod tests {
             ..before
         };
         assert_eq!(*entry, expected);
+    }
+
+    /// Writes plugin `docker` at `version` into `lab`, as swapping its
+    /// folder for that version's does.
+    fn docker_at(lab: &Lab, version: &str) {
+        let manifest = format!(
+            "api: 1\nid: docker\nname: Docker {version}\nversion: \"{version}\"\nrun: [docker]\n"
+        );
+        lab.folder("docker", &manifest);
+    }
+
+    /// The name and version of each plugin the tab lists.
+    fn listed(screen: &mut Screen) -> Vec<(String, String)> {
+        draw(screen);
+        screen.view.update(screen.cx, |view, cx| {
+            let listed = view.listed_plugins(cx);
+            let shown = listed
+                .into_iter()
+                .map(|plugin| (plugin.name, plugin.version));
+            shown.collect()
+        })
+    }
+
+    /// Waits for the host to list `docker` at `version`, without doing
+    /// anything on the screen that could make it look.
+    fn wait_for_version(screen: &mut Screen, host: &Entity<Host>, version: &str) {
+        wait_until(screen.cx, "the swapped plugin's version", |cx| {
+            host.read_with(cx, |host, _| {
+                host.plugins()
+                    .iter()
+                    .any(|plugin| plugin.version == version)
+            })
+        });
+    }
+
+    fn docker(version: &str) -> Vec<(String, String)> {
+        vec![(format!("Docker {version}"), version.to_owned())]
+    }
+
+    /// Spec 0016, flow 1, Looking again and AC11: the folders are read
+    /// again "each time the Plugins tab is selected", so a plugin swapped
+    /// while Settings shows another tab reads its new name and version
+    /// once the tab is clicked, with nothing else done, and again on the
+    /// next click after the next swap. "No file watcher and no timer":
+    /// until then the old version stays.
+    #[gpui::test]
+    fn selecting_the_plugins_tab_reads_a_swapped_plugins_new_version(cx: &mut TestAppContext) {
+        let lab = Lab::new("settings-tab-look");
+        docker_at(&lab, "1.3");
+        let host = found(&lab, cx);
+        let mut screen = open_screen_on(Config::default(), Some(host.clone()), cx);
+        assert_eq!(listed(&mut screen), docker("1.3"));
+
+        docker_at(&lab, "1.4");
+        settle(screen.cx);
+        assert_eq!(listed(&mut screen), docker("1.3"), "read with no trigger");
+
+        screen.click("settings-tab-Plugins");
+        wait_for_version(&mut screen, &host, "1.4");
+        assert_eq!(listed(&mut screen), docker("1.4"));
+        let rows = rows(&mut screen);
+        assert_eq!(rows[1].0, "Docker 1.4", "{rows:?}");
+
+        screen.click("settings-tab-General");
+        docker_at(&lab, "1.5");
+        settle(screen.cx);
+        assert_eq!(listed(&mut screen), docker("1.4"), "read with no trigger");
+        screen.click("settings-tab-Plugins");
+        wait_for_version(&mut screen, &host, "1.5");
+        assert_eq!(listed(&mut screen), docker("1.5"));
+        assert!(
+            screen.changes.borrow().is_empty(),
+            "a look wrote the config"
+        );
+    }
+
+    /// Spec 0016, flow 1, Looking again and AC11: "switch back to Tern
+    /// with the tab already open: the entry reads 1.1 without a restart".
+    /// The folders are read again "each time Tern's window gets the focus
+    /// back while that tab is showing", and only then: not while the
+    /// window is in the background, and not with another tab showing.
+    #[gpui::test]
+    fn the_window_getting_the_focus_back_reads_the_folders_for_the_shown_plugins_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let lab = Lab::new("settings-tab-focus");
+        docker_at(&lab, "1.3");
+        let host = found(&lab, cx);
+        let mut screen = open_screen_on(Config::default(), Some(host.clone()), cx);
+        screen.click("settings-tab-Plugins");
+        assert_eq!(listed(&mut screen), docker("1.3"));
+        let leave = |screen: &mut Screen| {
+            screen.cx.update(|window, _| window.activate_window());
+            screen.cx.run_until_parked();
+            screen.cx.deactivate_window();
+            let active = screen.cx.update(|window, _| window.is_window_active());
+            assert!(!active, "the test couldn't take the window's focus");
+        };
+        let come_back = |screen: &mut Screen| {
+            screen.cx.update(|window, _| window.activate_window());
+            screen.cx.run_until_parked();
+            let active = screen.cx.update(|window, _| window.is_window_active());
+            assert!(active, "the test couldn't give the window the focus");
+        };
+
+        // Swapped in the file manager, with Tern in the background.
+        leave(&mut screen);
+        docker_at(&lab, "1.4");
+        settle(screen.cx);
+        assert_eq!(listed(&mut screen), docker("1.3"), "read with no trigger");
+        come_back(&mut screen);
+        wait_for_version(&mut screen, &host, "1.4");
+        assert_eq!(listed(&mut screen), docker("1.4"));
+
+        // With another tab showing, coming back reads nothing.
+        screen.click("settings-tab-General");
+        leave(&mut screen);
+        docker_at(&lab, "1.5");
+        come_back(&mut screen);
+        settle(screen.cx);
+        assert_eq!(listed(&mut screen), docker("1.4"), "read on another tab");
+        screen.click("settings-tab-Plugins");
+        wait_for_version(&mut screen, &host, "1.5");
+        assert_eq!(listed(&mut screen), docker("1.5"));
     }
 }

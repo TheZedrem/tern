@@ -282,7 +282,7 @@ nothing touching a terminal before the user saw and approved it.
 
    **Looking again [load-bearing]** (owner, 2026-11-30; T-114). The
    folders are read again, the same way, each time
-   the Plugins tab is shown and each time Tern's window gets the focus
+   the Plugins tab is selected and each time Tern's window gets the focus
    back while that tab is showing: so a folder swapped in the file
    manager shows its new version on the tab without a restart. No file
    watcher and no timer. Per plugin, comparing its manifest and icon

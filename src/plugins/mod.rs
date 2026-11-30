@@ -142,8 +142,9 @@ impl Host {
         }
     }
 
-    /// Reads the plugin folders off the UI thread (flow 1). An enabled
-    /// plugin that hears `start` gets it, which starts it.
+    /// Reads the plugin folders off the UI thread (flow 1), at launch and
+    /// whenever the Plugins tab looks again. An enabled plugin that is new
+    /// or changed and hears `start` gets it, which starts it.
     pub fn discover(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
@@ -156,13 +157,45 @@ impl Host {
         .detach();
     }
 
+    /// Takes what a look at the folders found (flow 1, Looking again). A
+    /// plugin whose folder reads as before is left alone, process and
+    /// all; a changed one starts anew from its new manifest; one that is
+    /// gone ends.
     fn found(&mut self, found: Vec<Found>, cx: &mut Context<Self>) {
-        self.plugins = found.into_iter().map(Plugin::new).collect();
-        for ix in 0..self.plugins.len() {
+        let mut known = std::mem::take(&mut self.plugins);
+        for found in found {
+            let before = known
+                .iter()
+                .position(|plugin| plugin.id == found.id)
+                .map(|ix| known.swap_remove(ix));
+            let ix = self.plugins.len();
+            match before {
+                Some(plugin)
+                    if plugin.folder == found.folder && plugin.manifest == found.manifest =>
+                {
+                    self.plugins.push(plugin);
+                    continue;
+                }
+                Some(mut plugin) => {
+                    // Dropping the process kills its tree; its late
+                    // messages carry an old run and are ignored.
+                    plugin.running = None;
+                    plugin.queue.clear();
+                    plugin.stopped = false;
+                    plugin.fields.clear();
+                    plugin.folder = found.folder;
+                    plugin.manifest = found.manifest;
+                    self.plugins.push(plugin);
+                    self.log(ix, "its folder changed: started anew".into(), cx);
+                    cx.emit(HostEvent::Restarted(self.plugins[ix].id.clone()));
+                }
+                None => self.plugins.push(Plugin::new(found)),
+            }
             if self.enabled(ix) {
                 self.enabled_now(ix, cx);
             }
         }
+        // What is left in `known` has no folder any more, and ends here.
         cx.emit(HostEvent::PanelsChanged);
         cx.notify();
     }
@@ -2638,5 +2671,589 @@ switch ($mode) {
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].contains("notify"), "{said:?}");
         assert_eq!(log(&host, cx, "quiet"), [""; 0]);
+    }
+
+    /// Two shapes-only icons, as spec 0018 accepts them.
+    const WHALE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 14h20c0 4-3 6-8 6H9c-4 0-7-2-7-6z"/></svg>"#;
+    const FISH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/></svg>"#;
+
+    /// Replaces the manifest in `folder`, as swapping the folder for
+    /// another copy of the plugin does. Only `plugin.yaml` is written: the
+    /// program is the same, and on Windows a running one's folder can't
+    /// be replaced whole.
+    fn swap(folder: &Path, name: &str, mode: &str, declares: &str) {
+        let id = folder.file_name().and_then(|name| name.to_str());
+        let id = id.expect("a plugin's folder has a name");
+        let run = serde_json::to_string(&run(mode)).expect("an argv is JSON");
+        let manifest = format!("api: 1\nid: {id}\nname: {name}\nrun: {run}\n{declares}");
+        std::fs::write(folder.join("plugin.yaml"), manifest).expect("write plugin.yaml");
+    }
+
+    /// Has the host look at the folders again (flow 1, Looking again) and
+    /// waits until it took in what it found: a folder that is new with
+    /// this look, which no test's config names, is listed.
+    fn look_again(lab: &Lab, host: &Entity<Host>, cx: &mut TestAppContext) {
+        let looks = std::fs::read_dir(lab.root())
+            .expect("read the plugins folder")
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("looked-"))
+            .count();
+        let id = format!("looked-{looks}");
+        lab.plugin(&id, "stay", "");
+        host.update(cx, |host, cx| host.discover(cx));
+        wait_until(cx, "the folders to be looked at again", |cx| {
+            host.read_with(cx, |host, _| host.state(&id).is_some())
+        });
+    }
+
+    /// What the tab lists of the test's own plugins, without the folders
+    /// [`look_again`] adds.
+    fn tab_entries(host: &Entity<Host>, cx: &mut TestAppContext) -> Vec<ListedPlugin> {
+        cx.run_until_parked();
+        let all = host.read_with(cx, |host, _| host.plugins());
+        all.into_iter()
+            .filter(|plugin| !plugin.id.starts_with("looked-"))
+            .collect()
+    }
+
+    /// Removes a plugin's folder. On Windows a process that just exited
+    /// may hold it for a moment longer.
+    fn remove(folder: &Path) {
+        let deadline = Instant::now() + LIMIT;
+        while let Err(error) = std::fs::remove_dir_all(folder) {
+            assert!(
+                Instant::now() < deadline,
+                "{} can't be removed: {error}",
+                folder.display()
+            );
+            std::thread::sleep(STEP);
+        }
+    }
+
+    /// Flow 1, Looking again, "unchanged: nothing happens. Its process,
+    /// panels and log stay as they are; looking again never restarts a
+    /// plugin by itself": after further looks at folders nobody touched, a
+    /// running plugin is the same process and gets the events that were
+    /// waiting for it, in order and without another `start`; a crashed
+    /// one stays stopped; an idle and a disabled one still never ran.
+    #[gpui::test]
+    fn looking_again_at_unchanged_folders_leaves_every_plugin_as_it_is(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-unchanged");
+        let stays = lab.plugin(
+            "stays",
+            "stay",
+            "version: \"1.0\"\nevents: [start, pane_opened]\n\
+             panels: [{ id: main, title: Main, icon: whale.svg }]\n",
+        );
+        std::fs::write(stays.join("whale.svg"), WHALE).expect("write whale.svg");
+        std::fs::write(stays.join("err"), "warming up\n").expect("write err");
+        std::fs::write(stays.join("gate"), "").expect("write gate");
+        let crashed = lab.plugin("crashed", "crash", "events: [start]\n");
+        let idle = lab.plugin(
+            "idle",
+            "stay",
+            "events: [pane_closed]\npanels: [{ id: main, title: Main }]\n",
+        );
+        let off = lab.plugin("off", "stay", "events: [start]\n");
+        let start = [Subscription::Start];
+        let (host, seen) = lab.host(
+            cx,
+            [
+                (
+                    "stays",
+                    grant(
+                        "stay",
+                        &[],
+                        &[Subscription::Start, Subscription::PaneOpened],
+                    ),
+                ),
+                ("crashed", grant("crash", &[], &start)),
+                ("idle", grant("stay", &[], &[Subscription::PaneClosed])),
+                (
+                    "off",
+                    PluginSettings {
+                        enabled: false,
+                        ..grant("stay", &[], &start)
+                    },
+                ),
+            ],
+        );
+
+        let pid = first_pid(cx, &stays);
+        assert_eq!(names(&wait_for_events(cx, &stays, 1)), ["start"]);
+        wait_until(cx, "the crash", |cx| {
+            state(&host, cx, "crashed") == Some(State::Stopped)
+        });
+        wait_until(cx, "its stderr in its log", |cx| {
+            !log(&host, cx, "stays").is_empty()
+        });
+        // The plugin hasn't said `ready`: these two wait in its queue.
+        open(&host, cx, 1);
+        open(&host, cx, 2);
+        let known = |cx: &mut TestAppContext| {
+            let entries = tab_entries(&host, cx);
+            let panels = host.read_with(cx, |host, _| host.panels());
+            let logs = ["stays", "crashed", "idle", "off"].map(|id| log(&host, cx, id));
+            (entries, panels, logs)
+        };
+        let before = known(cx);
+        assert_eq!(before.0.len(), 4, "{:?}", before.0);
+        assert_eq!(before.1.len(), 2, "{:?}", before.1);
+
+        host.update(cx, |host, cx| host.discover(cx));
+        settle(cx);
+        look_again(&lab, &host, cx);
+        look_again(&lab, &host, cx);
+        settle(cx);
+
+        assert_eq!(known(cx), before, "a look changed what is listed");
+        assert!(alive(&pid), "the running plugin's process is gone");
+        assert_eq!(pids(&stays), [pid.as_str()], "it was started again");
+        assert_eq!(names(&events(&stays)), ["start"]);
+        assert_eq!(state(&host, cx, "stays"), Some(State::Running));
+        assert_eq!(state(&host, cx, "crashed"), Some(State::Stopped));
+        assert_eq!(pids(&crashed).len(), 1, "a look restarted a crashed plugin");
+        assert_eq!(notices(&seen).len(), 1, "{:?}", notices(&seen));
+        assert_eq!(state(&host, cx, "idle"), Some(State::Idle));
+        assert_eq!(pids(&idle), [""; 0], "a look started an idle plugin");
+        assert_eq!(pids(&off), [""; 0], "a look started a disabled plugin");
+
+        // What waited for the plugin still does, and no `start` joined it.
+        for arrived in 2..=3 {
+            std::fs::write(stays.join("go"), "").expect("write go");
+            wait_for_events(cx, &stays, arrived);
+        }
+        std::fs::write(stays.join("go"), "").expect("write go");
+        settle(cx);
+        let got = events(&stays);
+        assert_eq!(names(&got), ["start", "pane_opened", "pane_opened"]);
+        assert_eq!(panes(&got[1..]), [1, 2]);
+        assert_eq!(pids(&stays), [pid]);
+    }
+
+    /// AC11 and flow 1, Looking again, "changed": with `demo` running at
+    /// version 1.0, a manifest saying 1.1 is listed with its new name and
+    /// version after the next look; "the old process is gone and the new
+    /// one runs", started with `start`; its panel stays in place and is
+    /// listed from the new manifest. "A second enabled plugin whose folder
+    /// didn't change keeps its process (same PID)" and its log.
+    #[gpui::test]
+    fn a_swapped_plugin_reads_its_new_version_and_is_started_anew(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-changed");
+        let declares = |version: &str, title: &str| {
+            format!(
+                "version: \"{version}\"\nevents: [start]\n\
+                 panels: [{{ id: main, title: {title} }}]\n"
+            )
+        };
+        let demo = lab.plugin("demo", "stay", &declares("1.0", "Main"));
+        let other = lab.plugin("other", "stay", &declares("1.0", "Main"));
+        std::fs::write(other.join("err"), "other is up\n").expect("write err");
+        let start = || grant("stay", &[], &[Subscription::Start]);
+        let (host, seen) = lab.host(cx, [("demo", start()), ("other", start())]);
+
+        let old = first_pid(cx, &demo);
+        let kept = first_pid(cx, &other);
+        for folder in [&demo, &other] {
+            assert_eq!(names(&wait_for_events(cx, folder, 1)), ["start"]);
+        }
+        wait_until(cx, "its stderr in its log", |cx| {
+            !log(&host, cx, "other").is_empty()
+        });
+        let said = log(&host, cx, "other");
+        assert_eq!(tab_entry(&host, cx, "demo").version, "1.0");
+        let places = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+            let panels = host.read_with(cx, |host, _| host.panels());
+            let ids = panels.into_iter().map(|panel| (panel.plugin, panel.panel));
+            ids.collect()
+        };
+        let before = places(cx);
+
+        swap(&demo, "Demo two", "stay", &declares("1.1", "Main two"));
+        look_again(&lab, &host, cx);
+
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.1");
+        assert_eq!(entry.name, "Demo two");
+        assert!(!entry.run_changed, "the command line is the confirmed one");
+        wait_gone(&old, "the swapped plugin's old process");
+        assert_eq!(names(&wait_for_events(cx, &demo, 2)), ["start", "start"]);
+        let started = wait_for_lines(cx, &demo, "pids", 2);
+        assert_ne!(started[1], old);
+        assert!(alive(&started[1]), "the new process doesn't run");
+        wait_until(cx, "the new process to be the plugin's", |cx| {
+            state(&host, cx, "demo") == Some(State::Running)
+        });
+        settle(cx);
+        assert_eq!(pids(&demo).len(), 2, "it was started more than once");
+        assert_eq!(places(cx), before, "a panel moved or left");
+        let panel = listed(&host, cx, "demo").remove(0);
+        assert_eq!(panel.title, "Main two");
+        assert_eq!(panel.name, "Demo two");
+        assert!(!panel.stopped);
+
+        assert_eq!(pids(&other), [kept.as_str()], "the other was restarted");
+        assert!(alive(&kept), "the other plugin's process is gone");
+        assert_eq!(names(&events(&other)), ["start"]);
+        assert_eq!(log(&host, cx, "other"), said);
+        assert_eq!(state(&host, cx, "other"), Some(State::Running));
+        assert_eq!(tab_entry(&host, cx, "other").version, "1.0");
+        assert_eq!(notices(&seen), [""; 0], "a swap isn't a crash");
+    }
+
+    /// AC11 and flow 1, Looking again: "If the new manifest's `run`
+    /// differs, `demo` isn't started and the tab asks for the confirmation
+    /// again": the old process is stopped, the listing shows the new
+    /// command line as unconfirmed, and neither `start` nor a later event
+    /// starts it until the config names that command line.
+    #[gpui::test]
+    fn a_swapped_plugin_with_another_run_waits_for_its_confirmation(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-run");
+        let declares =
+            |version: &str| format!("version: \"{version}\"\nevents: [start, pane_opened]\n");
+        let demo = lab.plugin("demo", "stay", &declares("1.0"));
+        let control = lab.plugin("control", "stay", &declares("1.0"));
+        let hears = |mode: &str| grant(mode, &[], &[Subscription::Start, Subscription::PaneOpened]);
+        let (host, seen) = lab.host(cx, [("demo", hears("stay")), ("control", hears("stay"))]);
+
+        let old = first_pid(cx, &demo);
+        assert_eq!(names(&wait_for_events(cx, &demo, 1)), ["start"]);
+        assert!(!tab_entry(&host, cx, "demo").run_changed);
+
+        swap(&demo, "Name of demo", "once", &declares("1.1"));
+        look_again(&lab, &host, cx);
+
+        wait_gone(&old, "the old program's process");
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.1");
+        assert_eq!(entry.run, run("once"), "the tab shows the manifest's");
+        assert!(entry.run_changed, "the tab doesn't ask again");
+        open(&host, cx, 1);
+        wait_for_events(cx, &control, 2);
+        settle(cx);
+        assert_eq!(pids(&demo), [old], "the unconfirmed program was started");
+        assert_eq!(names(&events(&demo)), ["start"]);
+        assert_ne!(state(&host, cx, "demo"), Some(State::Running));
+        assert_eq!(pids(&control).len(), 1);
+        assert_eq!(notices(&seen), [""; 0]);
+
+        // The confirmation again, for the new command line.
+        regrant(
+            &host,
+            cx,
+            [("demo", hears("once")), ("control", hears("stay"))],
+        );
+        assert!(!tab_entry(&host, cx, "demo").run_changed);
+        assert_eq!(names(&wait_for_events(cx, &demo, 2))[1], "start");
+        assert_eq!(wait_for_lines(cx, &demo, "pids", 2).len(), 2);
+    }
+
+    /// Flow 1, Looking again: "a right or event the new version adds stays
+    /// off". The tab lists them, but the new process's `run_command` is
+    /// refused and no `pane_opened` reaches it until the user ticks them.
+    #[gpui::test]
+    fn what_a_swapped_plugins_manifest_adds_stays_off_until_ticked(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-adds");
+        let demo = lab.plugin("demo", "stay", "version: \"1.0\"\nevents: [start]\n");
+        let control = lab.plugin("control", "stay", "events: [start, pane_opened]\n");
+        let both = [Subscription::Start, Subscription::PaneOpened];
+        let (host, seen) = lab.host(
+            cx,
+            [
+                ("demo", grant("stay", &[], &[Subscription::Start])),
+                ("control", grant("stay", &[], &both)),
+            ],
+        );
+        let old = first_pid(cx, &demo);
+        assert_eq!(names(&wait_for_events(cx, &demo, 1)), ["start"]);
+
+        // What the new version's process asks for after its first event.
+        let asks = "{\"action\":\"run_command\",\"id\":7,\"text\":\"echo SECRET-TEXT\"}\n";
+        std::fs::write(demo.join("say"), asks).expect("write say");
+        let adds = "version: \"1.1\"\nrights: [terminal_write]\nevents: [start, pane_opened]\n\
+                    panels: [{ id: main, title: Main }]\n";
+        swap(&demo, "Name of demo", "stay", adds);
+        look_again(&lab, &host, cx);
+
+        wait_gone(&old, "the old program's process");
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.1");
+        assert_eq!(entry.rights, [Right::TerminalWrite], "the tab lists it");
+        assert_eq!(entry.events, both);
+        let got = wait_for_events(cx, &demo, 3);
+        assert_eq!(names(&got), ["start", "start", "action_result"]);
+        assert_eq!(got[2]["id"], 7);
+        assert_eq!(got[2]["result"], "refused");
+        open(&host, cx, 1);
+        wait_for_events(cx, &control, 2);
+        settle(cx);
+        assert_eq!(events(&demo).len(), 3, "an event nobody ticked came");
+        assert!(actions(&seen).is_empty(), "{:?}", actions(&seen));
+        let panel = listed(&host, cx, "demo").remove(0);
+        assert_eq!(panel.rights, [Right::TerminalWrite; 0], "a right in force");
+        let said = log(&host, cx, "demo").join("\n");
+        assert!(said.contains("terminal_write"), "{said}");
+
+        regrant(
+            &host,
+            cx,
+            [
+                ("demo", grant("stay", &[Right::TerminalWrite], &both)),
+                ("control", grant("stay", &[], &both)),
+            ],
+        );
+        open(&host, cx, 2);
+        let got = wait_for_events(cx, &demo, 4);
+        assert_eq!(got[3]["event"], "pane_opened");
+        assert_eq!(panes(&got[3..]), [2]);
+        assert_eq!(pids(&demo).len(), 2);
+    }
+
+    /// Flow 1: a manifest that no longer reads is a changed one, and "a
+    /// manifest that fails … is listed as unusable with the reason": the
+    /// running process is stopped, its panels leave, and nothing starts
+    /// until a look finds a usable manifest again, which the enabled
+    /// plugin is then started from.
+    #[gpui::test]
+    fn a_manifest_that_breaks_makes_the_plugin_unusable_and_ends_its_process(
+        cx: &mut TestAppContext,
+    ) {
+        let lab = Lab::new("look-broken");
+        let declares = |version: &str| {
+            format!(
+                "version: \"{version}\"\nevents: [start]\npanels: [{{ id: main, title: Main }}]\n"
+            )
+        };
+        let demo = lab.plugin("demo", "stay", &declares("1.0"));
+        let other = lab.plugin("other", "stay", &declares("1.0"));
+        let start = || grant("stay", &[], &[Subscription::Start]);
+        let (host, seen) = lab.host(cx, [("demo", start()), ("other", start())]);
+        let old = first_pid(cx, &demo);
+        let kept = first_pid(cx, &other);
+        assert_eq!(names(&wait_for_events(cx, &demo, 1)), ["start"]);
+        assert_eq!(listed(&host, cx, "demo").len(), 1);
+
+        std::fs::write(demo.join("plugin.yaml"), "api: 1\nid: demo\nname: {oops\n")
+            .expect("write plugin.yaml");
+        look_again(&lab, &host, cx);
+
+        let entry = tab_entry(&host, cx, "demo");
+        assert!(
+            matches!(&entry.state, State::Unusable(why) if !why.is_empty()),
+            "{:?}",
+            entry.state
+        );
+        assert_eq!(state(&host, cx, "demo"), Some(entry.state));
+        wait_gone(&old, "the unusable plugin's process");
+        let panels = listed(&host, cx, "demo");
+        assert!(panels.is_empty(), "an unusable plugin's panel: {panels:?}");
+        settle(cx);
+        assert_eq!(pids(&demo), [old], "an unusable plugin was started");
+        assert_eq!(pids(&other), [kept.as_str()]);
+        assert!(alive(&kept), "the other plugin's process is gone");
+        assert_eq!(notices(&seen), [""; 0]);
+
+        swap(&demo, "Name of demo", "stay", &declares("1.1"));
+        look_again(&lab, &host, cx);
+        assert_eq!(tab_entry(&host, cx, "demo").version, "1.1");
+        assert_eq!(names(&wait_for_events(cx, &demo, 2)), ["start", "start"]);
+        assert_eq!(listed(&host, cx, "demo").len(), 1);
+        assert_eq!(pids(&other), [kept]);
+    }
+
+    /// Flow 1, Looking again: "comparing its manifest and icon files with
+    /// what was read before". An icon file written anew with the bytes it
+    /// had is unchanged, and its plugin keeps its process; other bytes in
+    /// it, under an untouched manifest, make the plugin a changed one: the
+    /// panel is listed with the new icon and the process is a new one.
+    #[gpui::test]
+    fn another_icon_file_alone_makes_a_plugin_a_changed_one(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-icon");
+        let declares = "events: [start]\npanels: [{ id: main, title: Main, icon: whale.svg }]\n";
+        let demo = lab.plugin("demo", "stay", declares);
+        let other = lab.plugin("other", "stay", declares);
+        for folder in [&demo, &other] {
+            std::fs::write(folder.join("whale.svg"), WHALE).expect("write whale.svg");
+        }
+        let start = || grant("stay", &[], &[Subscription::Start]);
+        let (host, seen) = lab.host(cx, [("demo", start()), ("other", start())]);
+        let old = first_pid(cx, &demo);
+        let kept = first_pid(cx, &other);
+        for folder in [&demo, &other] {
+            assert_eq!(names(&wait_for_events(cx, folder, 1)), ["start"]);
+        }
+        let image = |svg: &str| Some(PanelIcon::Image(svg.as_bytes().into()));
+        assert_eq!(listed(&host, cx, "demo")[0].icon, image(WHALE));
+
+        std::fs::write(other.join("whale.svg"), WHALE).expect("write whale.svg");
+        look_again(&lab, &host, cx);
+        settle(cx);
+        assert_eq!(pids(&other), [kept.as_str()], "the same icon restarted it");
+        assert_eq!(pids(&demo), [old.as_str()]);
+
+        std::fs::write(demo.join("whale.svg"), FISH).expect("write whale.svg");
+        look_again(&lab, &host, cx);
+        wait_gone(&old, "the changed plugin's old process");
+        assert_eq!(names(&wait_for_events(cx, &demo, 2)), ["start", "start"]);
+        assert_eq!(listed(&host, cx, "demo")[0].icon, image(FISH));
+        settle(cx);
+        assert_eq!(pids(&demo).len(), 2);
+        assert_eq!(pids(&other), [kept.as_str()]);
+        assert!(alive(&kept), "the other plugin's process is gone");
+        assert_eq!(listed(&host, cx, "other")[0].icon, image(WHALE));
+        assert_eq!(notices(&seen), [""; 0]);
+    }
+
+    /// AC11 and flow 1, Looking again, "gone": "Deleting the folder
+    /// removes the entry and its panels and leaves no process", whether
+    /// the plugin never ran, ran and exited, or (where a running program's
+    /// folder can be deleted at all, so not on Windows) runs. "Its
+    /// `plugins.<id>` stays": the folder put back is the enabled plugin it
+    /// was. A plugin whose folder stayed keeps its process.
+    #[gpui::test]
+    fn a_removed_folder_takes_its_entry_and_panels_and_leaves_no_process(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-gone");
+        let panels = "panels: [{ id: main, title: Main }]\n";
+        let hears_start = format!("events: [start]\n{panels}");
+        let idle = lab.plugin("idle", "stay", panels);
+        let ran = lab.plugin("ran", "once", &hears_start);
+        let runs = lab.plugin("runs", "stay", &hears_start);
+        let stays = lab.plugin("stays", "stay", &hears_start);
+        let start = |mode: &str| grant(mode, &[], &[Subscription::Start]);
+        let (host, seen) = lab.host(
+            cx,
+            [
+                ("idle", grant("stay", &[], &[])),
+                ("ran", start("once")),
+                ("runs", start("stay")),
+                ("stays", start("stay")),
+            ],
+        );
+        let running = first_pid(cx, &runs);
+        let kept = first_pid(cx, &stays);
+        assert_eq!(names(&wait_for_events(cx, &ran, 1)), ["start"]);
+        wait_until(cx, "the plugin that reads one event to exit", |cx| {
+            state(&host, cx, "ran") == Some(State::Idle)
+        });
+        let ended = first_pid(cx, &ran);
+        wait_gone(&ended, "the plugin that exits by itself");
+        let ids = |cx: &mut TestAppContext| -> Vec<String> {
+            let entries = tab_entries(&host, cx);
+            entries.into_iter().map(|plugin| plugin.id).collect()
+        };
+        assert_eq!(ids(cx), ["idle", "ran", "runs", "stays"]);
+        assert_eq!(host.read_with(cx, |host, _| host.panels()).len(), 4);
+
+        // A running program's folder is its working directory, which
+        // Windows doesn't let anyone delete.
+        let gone: &[(&str, &PathBuf)] = if cfg!(windows) {
+            &[("idle", &idle), ("ran", &ran)]
+        } else {
+            &[("idle", &idle), ("ran", &ran), ("runs", &runs)]
+        };
+        for (_, folder) in gone {
+            remove(folder);
+        }
+        look_again(&lab, &host, cx);
+
+        for (id, _) in gone {
+            assert_eq!(state(&host, cx, id), None, "{id} is still known");
+            let panels = listed(&host, cx, id);
+            assert!(panels.is_empty(), "{id}'s panel is still listed");
+        }
+        let left = ids(cx);
+        assert!(
+            gone.iter().all(|(id, _)| !left.contains(&(*id).to_owned())),
+            "{left:?}"
+        );
+        assert!(left.contains(&"stays".to_owned()), "{left:?}");
+        if cfg!(unix) {
+            wait_gone(&running, "the removed plugin's process");
+        }
+        settle(cx);
+        assert_eq!(pids(&stays), [kept.as_str()]);
+        assert!(alive(&kept), "the plugin that stayed lost its process");
+        assert_eq!(listed(&host, cx, "stays").len(), 1);
+        assert_eq!(notices(&seen), [""; 0], "a removed folder isn't a crash");
+
+        // The config still names it: put back, it is enabled as before.
+        let back = lab.plugin("ran", "once", &hears_start);
+        look_again(&lab, &host, cx);
+        assert_eq!(names(&wait_for_events(cx, &back, 1)), ["start"]);
+        assert_eq!(listed(&host, cx, "ran").len(), 1);
+    }
+
+    /// Flow 1, Looking again, "new: listed, disabled": a folder that
+    /// appears between two looks is listed from its manifest, has no
+    /// panel in the sidebar and isn't run, by `start` or by a later event.
+    #[gpui::test]
+    fn a_folder_that_is_new_is_listed_disabled_and_not_run(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-new");
+        let declares = "version: \"0.1\"\nevents: [start, pane_opened]\n\
+                        panels: [{ id: main, title: Main }]\n";
+        let control = lab.plugin("control", "stay", declares);
+        let hears = grant(
+            "stay",
+            &[],
+            &[Subscription::Start, Subscription::PaneOpened],
+        );
+        let (host, seen) = lab.host(cx, [("control", hears)]);
+        let kept = first_pid(cx, &control);
+        assert_eq!(state(&host, cx, "fresh"), None);
+
+        let fresh = lab.plugin("fresh", "stay", declares);
+        look_again(&lab, &host, cx);
+
+        let entry = tab_entry(&host, cx, "fresh");
+        assert_eq!(entry.state, State::Disabled);
+        assert_eq!(entry.version, "0.1");
+        assert_eq!(entry.name, "Name of fresh");
+        assert_eq!(entry.folder, fresh);
+        assert_eq!(entry.run, run("stay"));
+        open(&host, cx, 1);
+        wait_for_events(cx, &control, 2);
+        settle(cx);
+        assert_eq!(pids(&fresh), [""; 0], "a plugin nobody enabled ran");
+        let panels = listed(&host, cx, "fresh");
+        assert!(panels.is_empty(), "a disabled plugin's panel: {panels:?}");
+        assert_eq!(pids(&control), [kept]);
+        assert_eq!(notices(&seen), [""; 0]);
+    }
+
+    /// Flow 1, Looking again, "changed": a plugin that isn't enabled shows
+    /// its new version too, and stays as it was: the config's
+    /// `enabled: false`, or no entry at all, starts nothing.
+    #[gpui::test]
+    fn a_swapped_disabled_plugin_reads_its_new_version_and_starts_nothing(cx: &mut TestAppContext) {
+        let lab = Lab::new("look-disabled");
+        let declares = |version: &str| format!("version: \"{version}\"\nevents: [start]\n");
+        let off = lab.plugin("off", "stay", &declares("1.0"));
+        let unnamed = lab.plugin("unnamed", "stay", &declares("1.0"));
+        let control = lab.plugin("control", "stay", &declares("1.0"));
+        let start = || grant("stay", &[], &[Subscription::Start]);
+        let disabled = PluginSettings {
+            enabled: false,
+            ..start()
+        };
+        let (host, seen) = lab.host(cx, [("off", disabled), ("control", start())]);
+        let kept = first_pid(cx, &control);
+        assert_eq!(tab_entry(&host, cx, "off").version, "1.0");
+
+        swap(&off, "Renamed", "stay", &declares("1.1"));
+        swap(&unnamed, "Renamed too", "stay", &declares("1.1"));
+        look_again(&lab, &host, cx);
+
+        for (id, name) in [("off", "Renamed"), ("unnamed", "Renamed too")] {
+            let entry = tab_entry(&host, cx, id);
+            assert_eq!(entry.version, "1.1", "{id}");
+            assert_eq!(entry.name, name);
+            assert_eq!(entry.state, State::Disabled, "{id}");
+            assert!(!entry.run_changed, "{id}");
+        }
+        settle(cx);
+        assert_eq!(pids(&off), [""; 0], "a disabled plugin was started");
+        assert_eq!(pids(&unnamed), [""; 0], "a plugin nobody enabled ran");
+        assert_eq!(pids(&control), [kept]);
+        assert_eq!(notices(&seen), [""; 0]);
     }
 }

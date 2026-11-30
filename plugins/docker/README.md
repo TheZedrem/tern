@@ -9,7 +9,8 @@ query the same machine again.
 1. Run a Tern build that supports the Docker actions in spec 0019. In **Settings → Plugins**
    click **Open plugins folder**.
 2. Copy this whole `docker` folder there so the manifest is at
-   `plugins/docker/plugin.yaml`. Restart Tern to discover it.
+   `plugins/docker/plugin.yaml`. Tern finds it when you select the
+   **Plugins** tab or come back to it (Tern 0.11.0 and older: restart Tern).
 3. Enable **Docker**, select **Read pane and SSH connection details**
    (`pane_info`), and open **Docker** in the sidebar. **Refresh** is
    beside the machine name. Grant **Request opening terminal tabs or splits**

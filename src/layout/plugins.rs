@@ -136,7 +136,8 @@ impl Workspace {
     /// panel of a plugin that is enabled and usable now is made and
     /// registered, one whose plugin is disabled is removed, and each is
     /// told whether its plugin has stopped. Registered with the sidebar
-    /// exactly as the built-in panels are, once the sidebar exists.
+    /// exactly as the built-in panels are, once the sidebar exists, and
+    /// again on every sync: a manifest read again may say something new.
     pub(super) fn sync_plugin_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plugins) = &mut self.plugins else {
             return;
@@ -164,10 +165,7 @@ impl Workspace {
                 }
             };
             view.update(cx, |view, cx| view.set_state(listed, font.clone(), cx));
-            if let Some(sidebar) = sidebar
-                .as_ref()
-                .filter(|sidebar| !sidebar.read(cx).has(&id))
-            {
+            if let Some(sidebar) = &sidebar {
                 let focus = view.clone();
                 let panel = Panel {
                     id: id.clone(),
@@ -1169,6 +1167,89 @@ pub(super) mod tests {
         assert!(
             rig.pane_has_the_keyboard(1),
             "`set_panel` took the keyboard"
+        );
+    }
+
+    /// Spec 0016, flow 1, Looking again and AC11, in the sidebar: after a
+    /// look at the folders, a plugin "whose folder didn't change keeps …
+    /// its panel's log", so its panel is the view it was, with what the
+    /// plugin drew in it; a swapped plugin's panels "stay in place and are
+    /// drawn from the new manifest"; "deleting the folder removes the
+    /// entry and its panels". No plugin here ever runs.
+    #[gpui::test]
+    fn a_look_keeps_an_unchanged_plugins_panel_and_redraws_a_swapped_ones(cx: &mut TestAppContext) {
+        let lab = Lab::new("workspace-look");
+        let argv = serde_json::to_string(&run("stay")).expect("an argv is JSON");
+        let manifest = |id: &str, name: &str, version: &str, title: &str| {
+            format!(
+                "api: 1\nid: {id}\nname: {name}\nversion: \"{version}\"\nrun: {argv}\n\
+                 panels: [{{ id: main, title: {title} }}]\n"
+            )
+        };
+        lab.folder("demo", &manifest("demo", "Demo", "1.0", "Main"));
+        let leaves = lab.folder("leaves", &manifest("leaves", "Leaves", "1.0", "Gone"));
+        lab.folder("other", &manifest("other", "Other", "1.0", "Logs"));
+        let mut rig = rig(&local_and_two_hosts(), cx);
+        let enabled = || grant("stay", &[], &[]);
+        let all = [
+            ("demo", enabled()),
+            ("leaves", enabled()),
+            ("other", enabled()),
+        ];
+        let host = start(&mut rig, &lab, &all);
+        rig.keys("ctrl-shift-s");
+        let plugins = |ids: &[&str]| -> Vec<PanelId> {
+            let built_in = [PanelId::Files, PanelId::Hosts].into_iter();
+            built_in
+                .chain(ids.iter().map(|id| panel(id, "main")))
+                .collect()
+        };
+        assert_eq!(rig.strip(), plugins(&["demo", "leaves", "other"]));
+        let drawn_as = |rig: &mut Rig<'_>, plugin: &str| {
+            rig.draw();
+            rig.workspace.read_with(rig.cx, |workspace, cx| {
+                let hosted = workspace.sidebar.as_ref().expect("the sidebar was used");
+                hosted.sidebar.read(cx).drawn_as(&panel(plugin, "main"))
+            })
+        };
+        let as_listed = |title: &str, name: &str| Some((title.to_owned(), Some(name.to_owned())));
+        assert_eq!(drawn_as(&mut rig, "demo"), as_listed("Main", "Demo"));
+        let kept = view(&mut rig, "other", "main");
+        let drew = vec![Item::Text {
+            text: "3 containers".into(),
+        }];
+        let fill = Action::SetPanel {
+            panel: "main".into(),
+            revision: None,
+            items: drew.clone(),
+        };
+        carry_out(&mut rig, "other", fill);
+        kept.read_with(rig.cx, |view, _| assert_eq!(view.items(), drew));
+
+        lab.folder("demo", &manifest("demo", "Demo two", "1.1", "Main two"));
+        std::fs::remove_dir_all(&leaves).expect("remove a plugin's folder");
+        host.update(rig.cx, |host, cx| host.discover(cx));
+        wait_until(rig.cx, "the look at the folders", |cx| {
+            host.read_with(cx, |host, _| host.state("leaves").is_none())
+        });
+
+        assert_eq!(rig.strip(), plugins(&["demo", "other"]), "the strip");
+        let still = view(&mut rig, "other", "main");
+        assert_eq!(
+            still.entity_id(),
+            kept.entity_id(),
+            "its panel was made anew"
+        );
+        still.read_with(rig.cx, |view, _| assert_eq!(view.items(), drew));
+        assert_eq!(drawn_as(&mut rig, "other"), as_listed("Logs", "Other"));
+        settle(rig.cx);
+        for id in ["demo", "other"] {
+            assert_eq!(pids(&lab.root().join(id)), [""; 0], "{id} was started");
+        }
+        assert_eq!(
+            drawn_as(&mut rig, "demo"),
+            as_listed("Main two", "Demo two"),
+            "the swapped plugin's panel is drawn from the old manifest"
         );
     }
 }
