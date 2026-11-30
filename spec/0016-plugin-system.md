@@ -1,7 +1,7 @@
 ---
 status: approved     # draft | approved | implemented
 phase: 5
-tasks: [T-064, T-065, T-066, T-067, T-068, T-069, T-070, T-071, T-096, T-097, T-098, T-113]
+tasks: [T-064, T-065, T-066, T-067, T-068, T-069, T-070, T-071, T-096, T-097, T-098, T-113, T-114]
 related: [spec 0001, spec 0004, spec 0005, spec 0009, spec 0013, spec 0018, threat model 0005, OQ-031 ✅, OQ-032 ✅, OQ-035 ✅, OQ-037]
 ---
 
@@ -280,6 +280,29 @@ nothing touching a terminal before the user saw and approved it.
    from its folder, a `name` taken by another plugin, or an unknown `api`
    lists the plugin as unusable with the reason; it is never started.
 
+   **Looking again [load-bearing]** (owner, 2026-11-30; T-114). The
+   folders are read again, the same way, each time
+   the Plugins tab is shown and each time Tern's window gets the focus
+   back while that tab is showing: so a folder swapped in the file
+   manager shows its new version on the tab without a restart. No file
+   watcher and no timer. Per plugin, comparing its manifest and icon
+   files with what was read before:
+   - unchanged: nothing happens. Its process, panels and log stay as
+     they are; looking again never restarts a plugin by itself;
+   - changed: the tab shows the new name, version, rights and command
+     line at once. A running process is the old program, so Tern stops
+     it and, if the plugin is enabled, starts the new one under the
+     rules below: a `run` that differs from the confirmed one isn't
+     started and asks again, and a right or event the new version adds
+     stays off. Its panels stay in place and are drawn from the new
+     manifest;
+   - gone: its process is stopped and its entry and panels leave. Its
+     `plugins.<id>` stays in `config.yaml`;
+   - new: listed, disabled.
+
+   A program changed behind an unchanged manifest isn't noticed: Tern
+   reads no program files. Disabling and enabling the plugin starts it
+   afresh.
 2. **Enable:** the Plugins tab shows the plugin's command line, rights and
    events; the user enables it, confirms the trusted-source warning, and
    ticks rights and events. No process starts, unless `start` is ticked:
@@ -398,6 +421,7 @@ to show the trusted-source warning, full command and folder.
 8. A plugin writing 100,000 `append_log` lines a second leaves typing in a pane responsive, its panel shows the last 10,000 lines, and Tern's memory stays flat.
 9. Killing a running plugin's process shows one notice and "stopped" with Restart on its panels; other plugins and panes carry on. Quitting Tern leaves no plugin process behind on Linux and Windows, and starting a plugin on Windows flashes no console window.
 10. A panel button carrying `fill_command` shows all of its text under its label; one click types the text, without Enter, into the terminal pane that last had focus, with no bar, and the plugin gets `panel_action` (Linux and Windows). A button carrying `run_command` writes nothing to the PTY on its click: it shows the bar on that pane, Allow types the text and Enter, and Deny writes nothing. With `terminal_write` not ticked both buttons are disabled, and a click within 0.5 s of a `set_panel` that changed the panel does nothing.
+11. With plugin `demo` enabled and running at `version: "1.0"`, replace its folder with one whose manifest says `version: "1.1"` and open the Plugins tab, or switch back to Tern with the tab already open: the entry reads 1.1 without a restart of Tern, the old process is gone and the new one runs, and a second enabled plugin whose folder didn't change keeps its process (same PID) and its panel's log. If the new manifest's `run` differs, `demo` isn't started and the tab asks for the confirmation again. Deleting the folder removes the entry and its panels and leaves no process.
 
 ## Open questions
 
