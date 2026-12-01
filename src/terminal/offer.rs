@@ -30,9 +30,11 @@ pub enum Offer {
 }
 
 /// Whether a profile's `program` is WSL's launcher. `bash.exe` isn't
-/// taken for it: that is Git Bash far more often.
+/// taken for it: that is Git Bash far more often. The name is cut at
+/// either slash by hand, because `Path` splits at `\` only on Windows.
 pub fn is_wsl(program: &str) -> bool {
-    Path::new(program)
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    Path::new(name)
         .file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem.eq_ignore_ascii_case("wsl"))
