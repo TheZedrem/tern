@@ -189,6 +189,17 @@ pub fn upsert(text: &str, path: &[&str], entry: &[String]) -> Option<String> {
 /// comment kept. `None` where `path` holds a block or a value this can't
 /// rewrite on one line.
 pub fn set_scalar(text: &str, path: &[&str], value: &str) -> Option<String> {
+    set_value(text, path, value, false)
+}
+
+/// [`set_scalar`] for a list written in flow style, like `[a, b]`: a
+/// flow list on the key's own line is rewritten too. `None` for a list
+/// written as a block.
+pub fn set_list(text: &str, path: &[&str], value: &str) -> Option<String> {
+    set_value(text, path, value, true)
+}
+
+fn set_value(text: &str, path: &[&str], value: &str, list: bool) -> Option<String> {
     let (lines, newline, trailing) = split(text);
     let key = path.last()?;
     match locate(&lines, path)? {
@@ -198,7 +209,9 @@ pub fn set_scalar(text: &str, path: &[&str], value: &str) -> Option<String> {
             }
             let line = lines[start];
             let (_, rest) = key_of(line)?;
-            if value_of(rest).starts_with(['{', '[', '|', '>', '&', '*', '!']) {
+            let current = value_of(rest);
+            let flow_list = list && current.starts_with('[') && current.ends_with(']');
+            if !flow_list && current.starts_with(['{', '[', '|', '>', '&', '*', '!']) {
                 return None;
             }
             let head = &line[..line.len() - rest.len()];
@@ -462,5 +475,99 @@ mod tests {
         for text in ["Lilex", "nvim", "~/projects", "web-1.example.com"] {
             assert_eq!(scalar(text), text);
         }
+    }
+
+    /// Spec 0009, in-place edits (spec 0002, Clipboard): a list in flow
+    /// style on its key's line is rewritten there, with the line's
+    /// comment and every other byte kept: on the real template, and for
+    /// a list that already has entries.
+    #[test]
+    fn a_flow_list_is_rewritten_on_its_line_with_its_comment() {
+        let edited = set_list(TEMPLATE, &["clipboard_programs"], "[sofka, k9s]").unwrap();
+        let lines = differing(TEMPLATE, &edited);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let (old, new) = &lines[0];
+        let (_, comment) = old.split_once(" # ").expect("the line has a comment");
+        assert_eq!(
+            *new,
+            format!("clipboard_programs: [sofka, k9s] # {comment}")
+        );
+        assert_eq!(parse(&edited).config.clipboard_programs, ["sofka", "k9s"]);
+
+        let text = "a: 1\nclipboard_programs: [sofka, k9s]   # mine\nb: 2\n";
+        assert_eq!(
+            set_list(text, &["clipboard_programs"], "[]").as_deref(),
+            Some("a: 1\nclipboard_programs: []   # mine\nb: 2\n")
+        );
+        let bare = "clipboard_programs: [sofka]";
+        assert_eq!(
+            set_list(bare, &["clipboard_programs"], "[k9s]").as_deref(),
+            Some("clipboard_programs: [k9s]")
+        );
+    }
+
+    /// Spec 0009, in-place edits: a list whose key is missing is added,
+    /// and one whose key has no value yet is written on the key's line.
+    #[test]
+    fn a_missing_or_empty_list_is_written() {
+        let text = "scrollback: 100 # lines\n";
+        let edited = set_list(text, &["clipboard_programs"], "[sofka]").unwrap();
+        assert!(edited.starts_with(text), "{edited}");
+        let loaded = parse(&edited);
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.clipboard_programs, ["sofka"]);
+        assert_eq!(loaded.config.scrollback, 100);
+
+        let empty = "clipboard_programs: # none yet\nscrollback: 100\n";
+        assert_eq!(
+            set_list(empty, &["clipboard_programs"], "[sofka]").as_deref(),
+            Some("clipboard_programs: [sofka] # none yet\nscrollback: 100\n")
+        );
+    }
+
+    /// Spec 0009, in-place edits and AC 6: a list written as a block, or
+    /// as anything else that isn't a flow list closed on the key's own
+    /// line, is refused and not rewritten.
+    #[test]
+    fn a_list_that_is_not_a_flow_list_on_one_line_is_refused() {
+        for text in [
+            "clipboard_programs:\n  - sofka\n  - k9s\n",
+            "clipboard_programs: [sofka,\n  k9s]\n",
+            "clipboard_programs: { sofka: true }\n",
+            "clipboard_programs: &mine [sofka]\n",
+            "clipboard_programs: !!seq [sofka]\n",
+            "clipboard_programs: *mine\n",
+            "clipboard_programs: |\n  sofka\n",
+        ] {
+            assert_eq!(
+                set_list(text, &["clipboard_programs"], "[vim]"),
+                None,
+                "{text}"
+            );
+        }
+    }
+
+    /// Spec 0009, in-place edits: only a list write takes a flow list; a
+    /// scalar asked for where the file has a list is still refused.
+    #[test]
+    fn a_scalar_is_still_refused_where_the_file_has_a_flow_list() {
+        let text = "clipboard_programs: [sofka]\n";
+        assert_eq!(set_scalar(text, &["clipboard_programs"], "sofka"), None);
+    }
+
+    /// Spec 0009, in-place edits: a rewritten list keeps the file's line
+    /// endings, CRLF and a missing final newline alike.
+    #[test]
+    fn a_rewritten_list_keeps_the_line_endings() {
+        let crlf = "a: 1\r\nclipboard_programs: [sofka] # mine\r\nb: 2\r\n";
+        assert_eq!(
+            set_list(crlf, &["clipboard_programs"], "[k9s]").as_deref(),
+            Some("a: 1\r\nclipboard_programs: [k9s] # mine\r\nb: 2\r\n")
+        );
+        let open = "a: 1\nclipboard_programs: [sofka]";
+        assert_eq!(
+            set_list(open, &["clipboard_programs"], "[k9s]").as_deref(),
+            Some("a: 1\nclipboard_programs: [k9s]")
+        );
     }
 }

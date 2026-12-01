@@ -1,7 +1,7 @@
 //! The Terminal tab: scrollback, panes and the mouse.
 
 use crate::commands::ClearCommandHistory;
-use crate::config::{CloseOnExit, CommandHistory, Config, OpenLinks, SnippetOffer};
+use crate::config::{ClipboardWrite, CloseOnExit, CommandHistory, Config, OpenLinks, SnippetOffer};
 use crate::settings::change::Change;
 use crate::settings::{Field, Page, Row, SettingsView, choice};
 use gpui::{Context, IntoElement, ParentElement, Styled, div, px};
@@ -107,6 +107,31 @@ impl SettingsView {
             ),
             Row::new(
                 Page::Terminal,
+                "Clipboard",
+                "A program copies to the clipboard",
+                "clipboard copy osc 52 program tui ask always never allow forbid",
+                self.options(
+                    "clipboard-write",
+                    &[("ask", "Ask"), ("always", "Always allow"), ("never", "Never")],
+                    clipboard_write_name(config),
+                    |value| {
+                        choice(vec!["clipboard_write"], value, |config| {
+                            clipboard_write_name(config).to_owned()
+                        })
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            Row::new(
+                Page::Terminal,
+                "Clipboard",
+                "Programs that copy without asking",
+                "clipboard copy osc 52 program allow list sofka k9s",
+                self.field(Field::ClipboardPrograms),
+            ),
+            Row::new(
+                Page::Terminal,
                 "Command history",
                 "Suggest past commands",
                 "command history suggestions shell integration autosuggest save memory clear forget",
@@ -180,6 +205,15 @@ pub fn snippet_offer_name(config: &Config) -> &'static str {
     match config.snippet_offer {
         SnippetOffer::Ask => "ask",
         SnippetOffer::Never => "never",
+    }
+}
+
+/// `clipboard_write` as the file writes it.
+pub fn clipboard_write_name(config: &Config) -> &'static str {
+    match config.clipboard_write {
+        ClipboardWrite::Ask => "ask",
+        ClipboardWrite::Always => "always",
+        ClipboardWrite::Never => "never",
     }
 }
 

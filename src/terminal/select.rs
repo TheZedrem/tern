@@ -29,15 +29,21 @@ pub fn cell_at(
     (Point::new(line, Column(col)), side)
 }
 
+/// `text` without its control characters, tab and line breaks kept: what a
+/// paste may send, and what a program may write to the clipboard
+/// (TM-escape-07; spec 0002, Clipboard).
+pub fn without_controls(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
 /// The bytes a paste of `text` sends (TM-escape-07): every control
 /// character but tab and line breaks dropped, so the text can neither end a
 /// bracketed paste early nor type an escape sequence; then bracketed when
 /// the program asked for it, else with each line break sent as Enter.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    let clean: String = text
-        .chars()
-        .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    let clean = without_controls(text);
     if bracketed {
         format!("\x1b[200~{clean}\x1b[201~").into_bytes()
     } else {

@@ -38,6 +38,7 @@ earlier Tauri version took 1.07 s to start and was dropped.
 - Session restore: tabs, splits and the window come back as you left them, with a fresh tab opened on top, or a restored local shell focused instead (`open_new_tab: false` to skip it)
 - Splits and restored tabs open in the shell's working directory, with the opt-in [shell integration](#shell-integration) on Windows and everywhere for SSH
 - Search, clickable links, IME input, right-click paste, copy on select and the Linux primary selection
+- A TUI's own copy key (OSC 52, as in sofka or k9s) works once you allow it: Tern asks in the pane, once, for that pane, for that program or for all. No program ever reads your clipboard
 - A command palette, and shortcuts that never take `Ctrl`/`Alt` keys from the shell
 - Suggestions from the commands you ran, in grey as you type and accepted with `→`, with the opt-in [shell integration](#shell-integration)
 - YAML config that reloads live, profiles and themes, and a settings screen for all of it

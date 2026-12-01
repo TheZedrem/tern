@@ -83,6 +83,35 @@ pub struct Config {
     /// Whether a WSL shell without the shell integration is offered it
     /// (spec 0022).
     pub snippet_offer: SnippetOffer,
+    /// Whether a program may write the clipboard with OSC 52 (spec 0002,
+    /// Clipboard).
+    pub clipboard_write: ClipboardWrite,
+    /// The programs that may, whatever pane they run in, as
+    /// [`program_name`] writes them.
+    pub clipboard_programs: Vec<String>,
+}
+
+/// What a program's clipboard write (OSC 52) meets: a prompt, nothing in
+/// its way, or nothing at all (spec 0002, Clipboard).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardWrite {
+    Ask,
+    Always,
+    Never,
+}
+
+/// A program's name as `clipboard_programs` lists it: its file name in
+/// lowercase without `.exe`, 1 to 64 of `a-z`, `0-9`, `.`, `_`, `+` and
+/// `-`. `None` for anything else, which is never a listed program.
+pub fn program_name(raw: &str) -> Option<String> {
+    let name = raw.trim().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let valid = (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._+-".contains(&b));
+    valid.then(|| name.to_owned())
 }
 
 /// `ask` offers the shell integration in WSL; `never` is what **Never
@@ -374,6 +403,8 @@ impl Default for Config {
             plugins: BTreeMap::new(),
             command_history: CommandHistory::Save,
             snippet_offer: SnippetOffer::Ask,
+            clipboard_write: ClipboardWrite::Ask,
+            clipboard_programs: Vec::new(),
         }
     }
 }
@@ -862,6 +893,97 @@ pub(crate) mod tests {
         }
         for literal in ["/srv/projects", "projects/~", "~alice/projects"] {
             assert_eq!(expand_home(literal), PathBuf::from(literal));
+        }
+    }
+
+    /// Spec 0002, Clipboard: a program's name is its file name in
+    /// lowercase without `.exe`, however the OS or the user cased either.
+    #[test]
+    fn a_program_name_is_lowercase_without_exe() {
+        for (raw, name) in [
+            ("sofka", "sofka"),
+            ("Sofka", "sofka"),
+            ("K9S", "k9s"),
+            ("sofka.exe", "sofka"),
+            ("SOFKA.EXE", "sofka"),
+            ("Sofka.Exe", "sofka"),
+            ("pwsh.EXE", "pwsh"),
+            // Only the ending is taken off, and only once.
+            ("exe", "exe"),
+            ("exe.sofka", "exe.sofka"),
+            ("setup.exe.exe", "setup.exe"),
+            ("sofkaexe", "sofkaexe"),
+        ] {
+            assert_eq!(program_name(raw).as_deref(), Some(name), "{raw}");
+        }
+    }
+
+    /// Spec 0002, Clipboard: a name is made of `a-z`, `0-9`, `.`, `_`,
+    /// `+` and `-`, each of them anywhere in it.
+    #[test]
+    fn a_program_name_may_hold_letters_digits_and_four_signs() {
+        for name in [
+            "a",
+            "7",
+            "7z",
+            "c++",
+            "node.js",
+            "python3.12",
+            "x86_64-linux-gnu-gcc",
+            "-",
+            "_",
+            "+",
+            ".",
+            "abcdefghijklmnopqrstuvwxyz0123456789._+-",
+        ] {
+            assert_eq!(program_name(name).as_deref(), Some(name), "{name}");
+        }
+    }
+
+    /// Spec 0002, Clipboard: a name is 1 to 64 characters long, counted
+    /// without its `.exe`.
+    #[test]
+    fn a_program_name_is_1_to_64_characters_long() {
+        let longest = "a".repeat(64);
+        assert_eq!(program_name(&longest), Some(longest.clone()));
+        assert_eq!(program_name(&"a".repeat(65)), None);
+        assert_eq!(program_name(&format!("{longest}.exe")), Some(longest));
+        assert_eq!(program_name(&format!("{}.exe", "a".repeat(65))), None);
+        assert_eq!(program_name(""), None);
+        assert_eq!(program_name(".exe"), None);
+        assert_eq!(program_name(".EXE"), None);
+    }
+
+    /// Spec 0002, Clipboard: anything else is not a program's name: a
+    /// path, a name with a space or another sign in it, or one with a
+    /// letter outside ASCII, even one that lowercases into it.
+    #[test]
+    fn anything_else_is_not_a_program_name() {
+        for raw in [
+            "my prog",
+            "/usr/bin/vim",
+            "bin/vim",
+            r"C:\Windows\System32\cmd.exe",
+            r"tools\sofka",
+            "C:sofka",
+            "vim;rm",
+            "a,b",
+            "a*",
+            "[sofka]",
+            "$SHELL",
+            "~",
+            "sofka!",
+            "so\tfka",
+            "so\nfka",
+            "so\0fka",
+            "sofka\x1b[31m",
+            "grüße",
+            "sofká",
+            "日本",
+            // The Kelvin sign, which Unicode lowercases to `k`.
+            "\u{212a}9s",
+        ] {
+            assert_eq!(program_name(raw), None, "{raw:?}");
         }
     }
 }

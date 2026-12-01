@@ -7,7 +7,7 @@ use super::{Workspace, show_notice};
 use crate::config::{self, Profile};
 use crate::secrets;
 use crate::settings::change::Change;
-use crate::settings::snippet_offer_name;
+use crate::settings::{clipboard_write_name, snippet_offer_name};
 use crate::terminal::pty::{Command, GridSize};
 use crate::terminal::{Launch, PaneEvent, PaneProfile, PaneSettings, Start, TerminalPane};
 use crate::theme::{self, Theme};
@@ -49,6 +49,8 @@ impl Workspace {
             cursor: self.config.cursor,
             open_links: self.config.open_links,
             offer_snippet: self.config.snippet_offer == config::SnippetOffer::Ask,
+            clipboard_write: self.config.clipboard_write,
+            clipboard_programs: self.config.clipboard_programs.clone(),
         }
     }
 
@@ -151,6 +153,30 @@ impl Workspace {
                 window,
                 cx,
             ),
+            PaneEvent::ClipboardAlwaysAllowed => self.write_change(
+                Change::Set {
+                    path: vec!["clipboard_write"],
+                    value: "always".into(),
+                    reads: |config| clipboard_write_name(config).to_owned(),
+                },
+                window,
+                cx,
+            ),
+            PaneEvent::ClipboardProgramAllowed(program) => {
+                let mut items = self.config.clipboard_programs.clone();
+                if !items.contains(program) {
+                    items.push(program.clone());
+                }
+                self.write_change(
+                    Change::List {
+                        key: "clipboard_programs",
+                        items,
+                        reads: |config| config.clipboard_programs.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            }
             PaneEvent::ForwardPrompt { id, open } => {
                 if let Some(forwards) = &self.forwards {
                     forwards.update(cx, |forwards, cx| forwards.prompting(*id, *open, cx));

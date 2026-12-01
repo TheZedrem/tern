@@ -38,6 +38,11 @@ command_history: save # save | memory | off: suggest commands your shells ran, k
                       # hold a secret are never kept
 snippet_offer: ask    # ask | never: on Windows, offer to add the shell integration to a
                       # WSL shell that doesn't load it
+clipboard_write: ask  # ask | always | never: what a program that copies to the clipboard
+                      # itself (OSC 52), like a TUI's copy key, meets: a question in
+                      # its pane, nothing in its way, or nothing at all. No program
+                      # ever reads the clipboard
+clipboard_programs: [] # programs that may copy without the question, like [sofka, k9s]
 tab_bar: top          # top | bottom | left | right (left and right: vertical tabs)
 app_sidebar: right    # left | right: where the sidebar opens (Ctrl+Shift+S)
 sftp_click: edit      # what double-clicking a remote file does: edit (in your app) | download

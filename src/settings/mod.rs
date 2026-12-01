@@ -11,7 +11,7 @@ mod pages;
 pub mod yaml;
 
 use pages::{Form, ImportCard, PluginFields};
-pub use pages::{snippet_offer_name, update_check_name};
+pub use pages::{clipboard_write_name, snippet_offer_name, update_check_name};
 
 use crate::commands::OpenConfigFolder;
 use crate::config::{ActivePane, Config};
@@ -64,6 +64,8 @@ pub const FIELDS: &[&str] = &[
     "plugins",
     "command_history",
     "snippet_offer",
+    "clipboard_write",
+    "clipboard_programs",
 ];
 
 /// Template keys the screen leaves to the file, and why: custom themes are
@@ -107,6 +109,7 @@ enum Field {
     PaneBorder,
     PaneColor,
     PaneDim,
+    ClipboardPrograms,
 }
 
 /// A tab of the screen, down its left side as in Tabby (spec 0009).
@@ -256,6 +259,7 @@ impl SettingsView {
             Field::PaneBorder,
             Field::PaneColor,
             Field::PaneDim,
+            Field::ClipboardPrograms,
         ]
         .into_iter()
         .map(|field| {
@@ -263,6 +267,7 @@ impl SettingsView {
                 let input = InputState::new(window, cx).default_value(field_value(field, &config));
                 match field {
                     Field::PaneColor => input.placeholder("theme accent"),
+                    Field::ClipboardPrograms => input.placeholder("sofka, k9s"),
                     _ => input,
                 }
             });
@@ -373,6 +378,7 @@ fn field_value(field: Field, config: &Config) -> String {
             .color
             .map_or(String::new(), |color| format!("#{:06x}", color.0)),
         Field::PaneDim => config.active_pane.dim.to_string(),
+        Field::ClipboardPrograms => config.clipboard_programs.join(", "),
     }
 }
 
@@ -464,6 +470,21 @@ fn field_change(field: Field, typed: &str) -> Result<Change, &'static str> {
                 reads: |config| config.active_pane.dim.to_string(),
             })
         }
+        Field::ClipboardPrograms => {
+            let mut items = Vec::new();
+            for typed in typed.split([',', ' ']).filter(|name| !name.is_empty()) {
+                let name = crate::config::program_name(typed)
+                    .ok_or("Program names like sofka, k9s, with commas between them.")?;
+                if !items.contains(&name) {
+                    items.push(name);
+                }
+            }
+            Ok(Change::List {
+                key: "clipboard_programs",
+                items,
+                reads: |config| config.clipboard_programs.clone(),
+            })
+        }
     }
 }
 
@@ -549,11 +570,15 @@ impl SettingsView {
             .invalid
             .filter(|(invalid, _)| *invalid == field)
             .map(|(_, why)| why);
+        let width = match field {
+            Field::ClipboardPrograms => 260.,
+            _ => 120.,
+        };
         div()
             .flex()
             .items_center()
             .gap(px(8.))
-            .children(input.map(|input| div().w(px(120.)).child(Input::new(&input).small())))
+            .children(input.map(|input| div().w(px(width)).child(Input::new(&input).small())))
             .children(why.map(|why| div().text_xs().child(why)))
             .into_any_element()
     }
@@ -802,6 +827,9 @@ mod tests {
         "command_history",
         // Spec 0022's.
         "snippet_offer",
+        // Spec 0002's.
+        "clipboard_write",
+        "clipboard_programs",
     ];
 
     /// A plain YAML key: lowercase words joined with `_`.
@@ -1164,5 +1192,112 @@ mod tests {
         assert_eq!(page, Page::General, "the tab click went through");
         screen.cx.simulate_keystrokes("escape");
         assert_eq!(screen.closed.get(), 1);
+    }
+
+    /// The names `typed` into the programs field would list.
+    fn typed_programs(typed: &str) -> Result<Vec<String>, &'static str> {
+        match field_change(Field::ClipboardPrograms, typed)? {
+            Change::List { key, items, .. } => {
+                assert_eq!(key, "clipboard_programs");
+                Ok(items)
+            }
+            _ => panic!("the programs field writes a list"),
+        }
+    }
+
+    /// Spec 0002, Clipboard, on the settings screen: the programs field
+    /// takes names with commas, spaces or both between them, in the
+    /// order typed, written as a program's name is (lowercase, no
+    /// `.exe`) and each once.
+    #[test]
+    fn the_programs_field_takes_names_with_commas_or_spaces_between_them() {
+        for (typed, items) in [
+            ("sofka", &["sofka"][..]),
+            ("sofka, k9s", &["sofka", "k9s"]),
+            ("sofka,k9s", &["sofka", "k9s"]),
+            ("sofka k9s", &["sofka", "k9s"]),
+            ("  sofka ,  k9s,, vim  ", &["sofka", "k9s", "vim"]),
+            ("k9s, sofka", &["k9s", "sofka"]),
+            ("Sofka.exe, K9S", &["sofka", "k9s"]),
+            ("sofka, Sofka, sofka.exe, k9s", &["sofka", "k9s"]),
+            ("7z, c++, node.js", &["7z", "c++", "node.js"]),
+        ] {
+            let listed = typed_programs(typed).expect("valid names");
+            assert_eq!(listed, items, "{typed:?}");
+        }
+    }
+
+    /// Spec 0002, Clipboard: an emptied programs field writes the empty
+    /// list, so no program copies unasked.
+    #[test]
+    fn an_empty_programs_field_writes_the_empty_list() {
+        for typed in ["", "   ", ",", " , , "] {
+            let listed = typed_programs(typed).expect("nothing to refuse");
+            assert_eq!(listed, [""; 0], "{typed:?}");
+        }
+        let listed = committed(TEMPLATE, Field::ClipboardPrograms, "sofka, k9s");
+        let emptied = committed(&listed, Field::ClipboardPrograms, "");
+        assert_eq!(emptied, TEMPLATE);
+    }
+
+    /// Spec 0002, Clipboard: what isn't a program's name isn't written
+    /// and the field says why, even beside valid names.
+    #[test]
+    fn the_programs_field_takes_no_name_that_is_not_a_programs() {
+        for typed in [
+            "/usr/bin/vim",
+            r"C:\Tools\sofka.exe",
+            "sofka, bin/vim",
+            "sofka; k9s",
+            "[sofka]",
+            "\"sofka\"",
+            "grüße",
+            "sofka, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            let refused = typed_programs(typed);
+            assert!(refused.is_err(), "{typed:?}: {refused:?}");
+            assert!(!refused.unwrap_err().is_empty());
+        }
+    }
+
+    /// Spec 0002, Clipboard and spec 0009, in-place edits: programs
+    /// committed on the template rewrite the `clipboard_programs` line
+    /// alone, keep its comment, read back as typed, and show in the
+    /// field again as the file says them.
+    #[test]
+    fn committed_programs_edit_the_template_in_place_and_show_again() {
+        let config = Config::default();
+        assert_eq!(field_value(Field::ClipboardPrograms, &config), "");
+
+        let edited = committed(TEMPLATE, Field::ClipboardPrograms, "Sofka.exe k9s");
+        let changed: Vec<(&str, &str)> = TEMPLATE
+            .lines()
+            .zip(edited.lines())
+            .filter(|(old, new)| old != new)
+            .collect();
+        assert_eq!(TEMPLATE.lines().count(), edited.lines().count(), "{edited}");
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        let (old, new) = changed[0];
+        let (_, comment) = old.split_once(" # ").expect("the line has a comment");
+        assert_eq!(new, format!("clipboard_programs: [sofka, k9s] # {comment}"));
+        let loaded = crate::config::parse(&edited);
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.clipboard_programs, ["sofka", "k9s"]);
+        let shown = field_value(Field::ClipboardPrograms, &loaded.config);
+        assert_eq!(shown, "sofka, k9s");
+        // Committed as shown, the file stays as it is.
+        assert_eq!(committed(&edited, Field::ClipboardPrograms, &shown), edited);
+    }
+
+    /// Spec 0002, Clipboard: `clipboard_write` is named as the file
+    /// writes it, which is what the settings row selects and writes.
+    #[test]
+    fn clipboard_write_is_named_as_the_file_writes_it() {
+        assert_eq!(clipboard_write_name(&Config::default()), "ask");
+        for value in ["ask", "always", "never"] {
+            let loaded = crate::config::parse(&format!("clipboard_write: {value}\n"));
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(clipboard_write_name(&loaded.config), value);
+        }
     }
 }

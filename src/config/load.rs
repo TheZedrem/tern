@@ -115,6 +115,15 @@ fn reason(error: &serde_saphyr::Error) -> String {
         .to_owned()
 }
 
+/// One entry of `clipboard_programs`: a name, or whatever else was
+/// written there, which is ignored without costing the names beside it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProgramEntry {
+    Name(String),
+    Other(IgnoredAny),
+}
+
 /// A part of the document that falls back on its own when it doesn't fit.
 #[derive(Clone, Debug, PartialEq)]
 enum Part {
@@ -373,6 +382,34 @@ impl<'de> MapReader<'de> for Attempt<'_> {
                 "snippet_offer" => {
                     if let Some(offer) = map.next_value()? {
                         config.snippet_offer = offer;
+                    }
+                }
+                "clipboard_write" => {
+                    if let Some(write) = map.next_value()? {
+                        config.clipboard_write = write;
+                    }
+                }
+                "clipboard_programs" => {
+                    let entries: Option<Vec<ProgramEntry>> = map.next_value()?;
+                    for entry in entries.unwrap_or_default() {
+                        let name = match &entry {
+                            ProgramEntry::Name(name) => super::program_name(name),
+                            ProgramEntry::Other(_) => None,
+                        };
+                        match (name, entry) {
+                            (Some(name), _) if config.clipboard_programs.contains(&name) => {}
+                            (Some(name), _) => config.clipboard_programs.push(name),
+                            (None, ProgramEntry::Name(name)) => self.notice(format!(
+                                "config.yaml{}: `{name}` in clipboard_programs isn't a \
+                                 program's name, ignored",
+                                at_line(Some(key.line))
+                            )),
+                            (None, ProgramEntry::Other(_)) => self.notice(format!(
+                                "config.yaml{}: an entry in clipboard_programs isn't a \
+                                 program's name, ignored",
+                                at_line(Some(key.line))
+                            )),
+                        }
                     }
                 }
                 "plugins" => {
@@ -1410,6 +1447,228 @@ mod tests {
             assert_eq!(notices.len(), 1, "{value}: {notices:?}");
             assert!(notices[0].contains("snippet_offer"), "{}", notices[0]);
         }
+    }
+
+    /// Spec 0002, Clipboard: `clipboard_write` is `ask` unless set to
+    /// `always` or `never`, and the template writes `ask`.
+    #[test]
+    fn clipboard_write_is_ask_unless_always_or_never() {
+        use crate::config::ClipboardWrite;
+
+        assert_eq!(parse("").config.clipboard_write, ClipboardWrite::Ask);
+        assert_eq!(parse(TEMPLATE).config.clipboard_write, ClipboardWrite::Ask);
+        for (text, write) in [
+            ("clipboard_write:\n", ClipboardWrite::Ask),
+            ("clipboard_write: ask\n", ClipboardWrite::Ask),
+            ("clipboard_write: always\n", ClipboardWrite::Always),
+            ("clipboard_write: never\n", ClipboardWrite::Never),
+        ] {
+            let Loaded { config, notices } = parse(text);
+            assert_eq!(config.clipboard_write, write, "{text}");
+            assert!(notices.is_empty(), "{text}: {notices:?}");
+        }
+    }
+
+    /// Spec 0005 and spec 0002, Clipboard: a bad `clipboard_write` is one
+    /// notice naming the key, keeps asking, and the rest of the file
+    /// applies.
+    #[test]
+    fn a_bad_clipboard_write_keeps_ask_with_a_notice() {
+        use crate::config::ClipboardWrite;
+
+        for value in ["sometimes", "Always", "NEVER", "true", "[always]", "0"] {
+            let text = format!("scrollback: 500\nclipboard_write: {value}\ncopy_on_select: true\n");
+            let Loaded { config, notices } = parse(&text);
+            assert_eq!(config.clipboard_write, ClipboardWrite::Ask, "{value}");
+            assert_eq!(config.scrollback, 500, "{value}");
+            assert!(config.copy_on_select, "{value}");
+            assert_eq!(notices.len(), 1, "{value}: {notices:?}");
+            assert!(notices[0].contains("clipboard_write"), "{}", notices[0]);
+        }
+    }
+
+    /// Spec 0002, Clipboard: `clipboard_programs` is empty unless set,
+    /// in the template too, and reads a list in flow or block style, in
+    /// the order written.
+    #[test]
+    fn clipboard_programs_is_empty_unless_listed() {
+        assert_eq!(parse("").config.clipboard_programs, [""; 0]);
+        assert_eq!(parse(TEMPLATE).config.clipboard_programs, [""; 0]);
+        for (text, programs) in [
+            ("clipboard_programs:\n", &[][..]),
+            ("clipboard_programs: []\n", &[]),
+            ("clipboard_programs: [sofka]\n", &["sofka"]),
+            ("clipboard_programs: [sofka, k9s]\n", &["sofka", "k9s"]),
+            ("clipboard_programs: [k9s, sofka]\n", &["k9s", "sofka"]),
+            (
+                "clipboard_programs:\n  - sofka\n  - k9s\n",
+                &["sofka", "k9s"],
+            ),
+            ("clipboard_programs:\n- sofka\n- k9s\n", &["sofka", "k9s"]),
+            (
+                "clipboard_programs: [\"7z\", 'c++', node.js]\n",
+                &["7z", "c++", "node.js"],
+            ),
+        ] {
+            let Loaded { config, notices } = parse(text);
+            assert_eq!(config.clipboard_programs, programs, "{text}");
+            assert!(notices.is_empty(), "{text}: {notices:?}");
+        }
+    }
+
+    /// Spec 0002, Clipboard: a listed name is kept the way the OS lookup
+    /// writes one, in lowercase without `.exe`, so `Sofka.exe` in the
+    /// file allows `sofka`; a name listed twice counts once.
+    #[test]
+    fn clipboard_programs_are_normalized_and_listed_once() {
+        for (text, programs) in [
+            (
+                "clipboard_programs: [Sofka.EXE, K9S]\n",
+                &["sofka", "k9s"][..],
+            ),
+            (
+                "clipboard_programs: [sofka, k9s, sofka, Sofka, sofka.exe]\n",
+                &["sofka", "k9s"],
+            ),
+            (
+                "clipboard_programs:\n  - k9s.exe\n  - K9s\n  - sofka\n",
+                &["k9s", "sofka"],
+            ),
+        ] {
+            let Loaded { config, .. } = parse(text);
+            assert_eq!(config.clipboard_programs, programs, "{text}");
+        }
+    }
+
+    /// Spec 0002, Clipboard: anything in the list that isn't a program's
+    /// name is ignored with a notice naming it and the key; the names
+    /// around it and the rest of the file still apply.
+    #[test]
+    fn a_bad_name_in_clipboard_programs_is_ignored_with_a_notice() {
+        for bad in [
+            "my prog",
+            "/usr/bin/vim",
+            "C:\\\\Tools\\\\sofka.exe",
+            "",
+            "grüße",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            let text = format!(
+                "scrollback: 500\nclipboard_programs: [sofka, \"{bad}\", k9s]\ncopy_on_select: true\n"
+            );
+            let Loaded { config, notices } = parse(&text);
+            assert_eq!(config.clipboard_programs, ["sofka", "k9s"], "{bad:?}");
+            assert_eq!(config.scrollback, 500, "{bad:?}");
+            assert!(config.copy_on_select, "{bad:?}");
+            assert_eq!(notices.len(), 1, "{bad:?}: {notices:?}");
+            assert!(notices[0].contains("clipboard_programs"), "{}", notices[0]);
+            let named = bad.replace("\\\\", "\\");
+            assert!(notices[0].contains(&named), "{bad:?}: {}", notices[0]);
+        }
+        // Each bad name gets its own notice.
+        let Loaded { config, notices } =
+            parse("clipboard_programs:\n  - my prog\n  - sofka\n  - bin/vim\n");
+        assert_eq!(config.clipboard_programs, ["sofka"]);
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].contains("my prog"), "{}", notices[0]);
+        assert!(notices[1].contains("bin/vim"), "{}", notices[1]);
+    }
+
+    /// Spec 0002, Clipboard: "anything else in the list is ignored with a
+    /// notice" holds for an entry that isn't text at all: the program
+    /// names beside it are still allowed.
+    #[test]
+    fn an_entry_of_clipboard_programs_that_is_not_text_is_ignored_with_a_notice() {
+        let mut wrong = Vec::new();
+        for bad in ["[k9s]", "{ name: k9s }", "null"] {
+            let text = format!("scrollback: 500\nclipboard_programs: [sofka, {bad}, vim]\n");
+            let Loaded { config, notices } = parse(&text);
+            assert_eq!(config.scrollback, 500, "{bad}");
+            assert_eq!(notices.len(), 1, "{bad}: {notices:?}");
+            assert!(notices[0].contains("clipboard_programs"), "{}", notices[0]);
+            if config.clipboard_programs != ["sofka", "vim"] {
+                wrong.push((bad, config.clipboard_programs, notices));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "the names beside it were lost: {wrong:#?}"
+        );
+    }
+
+    /// Spec 0005 and spec 0002, Clipboard: a `clipboard_programs` that
+    /// isn't a list allows no program, with one notice naming the key,
+    /// and the rest of the file applies.
+    #[test]
+    fn a_clipboard_programs_that_is_not_a_list_is_empty_with_a_notice() {
+        for value in ["sofka", "true", "{ sofka: true }", "\"[sofka]\""] {
+            let text =
+                format!("scrollback: 500\nclipboard_programs: {value}\nclipboard_write: never\n");
+            let Loaded { config, notices } = parse(&text);
+            assert_eq!(config.clipboard_programs, [""; 0], "{value}");
+            assert_eq!(config.scrollback, 500, "{value}");
+            assert_eq!(
+                config.clipboard_write,
+                crate::config::ClipboardWrite::Never,
+                "{value}"
+            );
+            assert_eq!(notices.len(), 1, "{value}: {notices:?}");
+            assert!(notices[0].contains("clipboard_programs"), "{}", notices[0]);
+        }
+    }
+
+    /// Spec 0002, Clipboard and spec 0005: the template has one line for
+    /// each of the two keys, set to the defaults, and what those lines
+    /// offer loads without a notice: every `clipboard_write` value they
+    /// name, and their example list of programs.
+    #[test]
+    fn the_templates_clipboard_lines_and_their_examples_load_without_a_notice() {
+        use crate::config::ClipboardWrite;
+
+        let line = |key: &str| {
+            let lines: Vec<&str> = TEMPLATE
+                .lines()
+                .filter(|line| line.starts_with(&format!("{key}:")))
+                .collect();
+            assert_eq!(lines.len(), 1, "{key}: {lines:?}");
+            lines[0]
+        };
+        let write = line("clipboard_write");
+        assert!(write.starts_with("clipboard_write: ask "), "{write}");
+        let programs = line("clipboard_programs");
+        assert!(
+            programs.starts_with("clipboard_programs: [] "),
+            "{programs}"
+        );
+        let loaded = parse(TEMPLATE);
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+
+        // "# ask | always | never: what …"
+        let (_, comment) = write.split_once("# ").expect("a comment");
+        let (values, _) = comment
+            .split_once(':')
+            .expect("the values, then what they do");
+        let values: Vec<&str> = values.split(" | ").collect();
+        assert_eq!(values, ["ask", "always", "never"]);
+        let expected = [
+            ClipboardWrite::Ask,
+            ClipboardWrite::Always,
+            ClipboardWrite::Never,
+        ];
+        for (value, expected) in values.into_iter().zip(expected) {
+            let text = TEMPLATE.replace(write, &format!("clipboard_write: {value}"));
+            let Loaded { config, notices } = parse(&text);
+            assert_eq!(config.clipboard_write, expected, "{value}");
+            assert!(notices.is_empty(), "{value}: {notices:?}");
+        }
+
+        // "# … like [sofka, k9s]"
+        let example = &programs[programs.rfind('[').expect("an example list")..];
+        assert_eq!(example, "[sofka, k9s]");
+        let text = TEMPLATE.replace(programs, &format!("clipboard_programs: {example}"));
+        let Loaded { config, notices } = parse(&text);
+        assert_eq!(config.clipboard_programs, ["sofka", "k9s"]);
+        assert!(notices.is_empty(), "{notices:?}");
     }
 
     /// Spec 0011 §Model: the template documents `update_check` only as a

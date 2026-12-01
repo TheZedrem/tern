@@ -1,7 +1,7 @@
 ---
 status: approved     # draft | approved | implemented
 phase: 1
-tasks: [T-010, T-011, T-002, T-022, T-055, T-072, T-073]
+tasks: [T-010, T-011, T-002, T-022, T-055, T-072, T-073, T-117]
 related: [spec 0005, OQ-003 ✅, OQ-008 ✅, OQ-011 ✅]
 ---
 
@@ -141,7 +141,12 @@ only there.
   - **Titles (OSC 0/2):** honored as plain text (spec 0003).
   - **cwd (OSC 7) [load-bearing]:** honored only in a local pane, as a `file://` URL whose host is empty, `localhost` or this machine's name, naming an existing local directory (on Windows a drive path, never UNC, so checking one never touches the network), at most 4 KiB. An SSH pane's reports set no local cwd (TM-escape-09); its last report's path is kept in memory only, never saved, as the remote folder its SFTP session starts in (spec 0008).
   - **Links (OSC 8 and detected URLs) [load-bearing]:** only `http`/`https` targets, checked on the parsed URL, are links at all, and they open only on the user's click (flow 7), through GPUI's URL opener, never a shell. Hovering shows the target as plain text, marking a host with non-ASCII letters; targets over 2 KiB are ignored (TM-escape-02, -03, -10).
-  - **Clipboard (OSC 52) [load-bearing]:** writes are ignored and reads are never answered (TM-escape-04, -05).
+  - **Clipboard (OSC 52) [load-bearing]:** reads are never answered (TM-escape-05). Writes are ignored unless the user allows them (TM-escape-04; amended for T-117, owner, 2026-11-30):
+    - Setting `clipboard_write: ask | always | never`, default `ask`. `never` drops every write without a prompt; `always` allows every program. `ask` prompts, see below.
+    - Setting `clipboard_programs: []`, a list of program names (e.g. `sofka`, `k9s`) whose writes are allowed from any pane, added to by "Always allow this program". `never` and a pane kept forbidden outrank the list, and a pane kept forbidden outranks `always` too. A name is the program's file name in lowercase without `.exe`, 1 to 64 of `a-z`, `0-9`, `.`, `_`, `+`, `-`; anything else in the list is ignored with a notice.
+    - The program's name is read from the OS, off the UI thread, never from the pane's output. On Linux it is the leader of the terminal's foreground process group. On Windows, where ConPTY has no such group, it is a best guess: from the pane's first process down, each time the child that started last. A program that wrote and already exited is therefore named as the shell it ran in. Where no name can be read, the prompt says "A program in this pane" and doesn't offer the per-program choice.
+    - The prompt is a bar in the pane the write came from. It takes no keys, shows the program's name and the size of what it tries to copy, never the text, and ignores clicks for its first 0.5 s. Choices: **Allow once** (this write only; the next one prompts again), **Allow in this panel** (until the pane closes), **Always allow this program** (adds it to `clipboard_programs`), **Always allow all programs** (sets `always`), **Keep forbidden** (drops this write and no further prompts for this pane until it closes). The two lasting choices are written to `config.yaml` and apply to the answering pane at once. A write that arrives while the program's name is still being read replaces the one waiting. While a prompt is open, later writes from that pane are dropped without a second prompt; a config reload that no longer says `ask` closes the prompt without copying.
+    - Only the `c` target is honored, never the primary selection; the target's first letter decides, and an empty target counts as `c`; payloads over 100 KiB decoded, invalid base64, or text with nothing left after cleaning are dropped. Decoded text goes through the paste filter's control-character rules (TM-escape-07).
   - **Replies:** only fixed strings and numbers go back to the program; none echoes terminal text (TM-escape-06).
   - **Paste:** ESC and every other control character but tab, `\n` and `\r` are dropped, then the text is bracketed when the program asked for it (TM-escape-07). Copy drops zero-width and direction-override characters (TM-escape-12).
 

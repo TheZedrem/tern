@@ -2,10 +2,12 @@
 //! [`element::TerminalElement`] and fed by the keyboard through [`input`].
 
 mod answers;
+pub mod clipboard;
 mod colors;
 mod element;
 mod exit;
 mod font;
+mod foreground;
 pub mod grid;
 pub mod input;
 mod launch;
@@ -27,7 +29,7 @@ use alacritty_terminal::event_loop::{Msg, Notifier};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::term::color::{COUNT as COLOR_SLOTS, Colors};
 use alacritty_terminal::term::search::RegexSearch;
-use alacritty_terminal::term::{Config as TermConfig, Osc52, TermMode};
+use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -97,11 +99,17 @@ pub struct PaneSettings {
     pub open_links: config::OpenLinks,
     /// `snippet_offer: ask` (spec 0022).
     pub offer_snippet: bool,
+    /// What a program's clipboard write meets (spec 0002, Clipboard).
+    pub clipboard_write: config::ClipboardWrite,
+    /// The programs whose writes go through unasked.
+    pub clipboard_programs: Vec<String>,
 }
 
 impl PaneSettings {
-    /// What the terminal takes from these: scrollback and the cursor a
-    /// program starts with; OSC 52 stays off (TM-escape-04, -05).
+    /// What the terminal takes from these: scrollback, the cursor a
+    /// program starts with, and whether its clipboard writes (OSC 52) are
+    /// heard at all: never under `clipboard_write: never`. Its clipboard
+    /// reads never are (TM-escape-04, -05).
     fn term_config(&self) -> TermConfig {
         let shape = match self.cursor.style {
             config::CursorStyle::Block => CursorShape::Block,
@@ -114,7 +122,10 @@ impl PaneSettings {
                 shape,
                 blinking: self.cursor.blink,
             },
-            osc52: Osc52::Disabled,
+            osc52: match self.clipboard_write {
+                config::ClipboardWrite::Never => Osc52::Disabled,
+                _ => Osc52::OnlyCopy,
+            },
             ..TermConfig::default()
         }
     }
@@ -178,12 +189,17 @@ pub enum PaneEvent {
     ForwardPrompt { id: crate::forwards::Id, open: bool },
     /// The user declined a port forward's prompt: it fails as cancelled.
     ForwardDeclined(crate::forwards::Id),
+    /// The user answered the clipboard prompt with **Always allow** this
+    /// program (spec 0002, Clipboard).
+    ClipboardProgramAllowed(String),
+    /// The user answered it with **Always allow all programs**.
+    ClipboardAlwaysAllowed,
 }
 
 /// What goes back to the program for `event`: replies to its queries,
-/// which are fixed strings and numbers only (TM-escape-06). Clipboard
-/// writes and reads (OSC 52) get nothing [load-bearing] (TM-escape-04,
-/// -05), and neither does anything else.
+/// which are fixed strings and numbers only (TM-escape-06). A clipboard
+/// read (OSC 52) gets nothing [load-bearing] (TM-escape-05), and neither
+/// does anything else.
 fn reply(event: Event, colors: &Colors, theme: &Theme, size: GridSize) -> Option<String> {
     match event {
         // Device attributes, status, cursor position, modes.
@@ -288,6 +304,9 @@ pub struct TerminalPane {
     snippet_seen: bool,
     /// A look at the process list is under way.
     looking_for_wsl: bool,
+    /// Where the pane is with its program's clipboard writes (spec 0002,
+    /// Clipboard).
+    clipboard: clipboard::Clipboard,
 }
 
 impl EventEmitter<PaneEvent> for TerminalPane {}
@@ -335,6 +354,7 @@ impl TerminalPane {
             offer: offer::Offer::None,
             snippet_seen: false,
             looking_for_wsl: false,
+            clipboard: clipboard::Clipboard::default(),
         };
         match start {
             Start::Started(session) => pane.attach(session, cx),
@@ -392,11 +412,13 @@ impl TerminalPane {
     pub fn apply(&mut self, settings: PaneSettings, cx: &mut Context<Self>) {
         if let State::Running(running) = &self.state
             && (settings.scrollback != self.settings.scrollback
-                || settings.cursor != self.settings.cursor)
+                || settings.cursor != self.settings.cursor
+                || settings.clipboard_write != self.settings.clipboard_write)
         {
             running.term.lock().set_options(settings.term_config());
         }
         self.settings = settings;
+        self.clipboard_setting_changed();
         self.blink = None;
         cx.notify();
     }
@@ -465,6 +487,11 @@ impl TerminalPane {
             Event::ResetTitle => {
                 self.title = None;
                 cx.emit(PaneEvent::TitleChanged);
+            }
+            // Only the clipboard: the primary selection isn't a program's
+            // to set.
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => {
+                self.clipboard_write(&text, cx);
             }
             event => {
                 let reply = {
@@ -662,6 +689,7 @@ impl Render for TerminalPane {
             .children(self.render_link_hint(cx))
             .children(self.render_search(cx))
             .children(self.render_offer(cx))
+            .children(self.render_clipboard(cx))
             .children(self.dialog.as_ref().map(|(_, dialog)| dialog.clone()))
     }
 }
@@ -674,7 +702,7 @@ mod tests {
     use alacritty_terminal::event::{EventListener, VoidListener};
     use alacritty_terminal::grid::Dimensions;
     use alacritty_terminal::index::{Column, Line};
-    use alacritty_terminal::term::{ClipboardType, Term};
+    use alacritty_terminal::term::Term;
     use alacritty_terminal::vte::ansi::{Processor, Rgb, StdSyncHandler};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -737,7 +765,7 @@ mod tests {
     };
 
     /// What a pane takes from the default config.
-    fn default_settings() -> PaneSettings {
+    pub(super) fn default_settings() -> PaneSettings {
         let config = Config::default();
         PaneSettings {
             font: FontSettings::from_config(&config.font),
@@ -748,6 +776,8 @@ mod tests {
             cursor: config.cursor,
             open_links: config.open_links,
             offer_snippet: true,
+            clipboard_write: config.clipboard_write,
+            clipboard_programs: config.clipboard_programs.clone(),
         }
     }
 
@@ -771,26 +801,50 @@ mod tests {
             .collect()
     }
 
-    /// TM-escape-04, -05 [load-bearing]: output can neither write the
-    /// clipboard with OSC 52 nor read it. The pane's terminal raises no
-    /// clipboard event for either, and one raised anyway gets no reply.
+    /// TM-escape-04, -05 [load-bearing]: output never reads the clipboard
+    /// with OSC 52, whatever `clipboard_write` says, and under `never` it
+    /// can't write it either: the pane's terminal raises no clipboard
+    /// event. Otherwise a write is raised for the pane to decide on (spec
+    /// 0002, Clipboard). No clipboard event gets a reply.
     #[test]
-    fn osc_52_can_neither_write_nor_read_the_clipboard() {
+    fn osc_52_never_reads_the_clipboard_and_writes_it_only_where_allowed() {
+        use crate::config::ClipboardWrite;
+
         // "rm -rf ~" to the clipboard and to the primary selection, then
         // reads of both, ended by BEL and by ST.
-        let requests: [&[u8]; 4] = [
+        let writes: [&[u8]; 2] = [
             b"\x1b]52;c;cm0gLXJmIH4=\x07",
             b"\x1b]52;p;cm0gLXJmIH4=\x1b\\",
-            b"\x1b]52;c;?\x07",
-            b"\x1b]52;p;?\x1b\\",
         ];
-        for request in requests {
-            let (_, events) = printed(&default_settings(), request);
-            let clipboard = events
+        let reads: [&[u8]; 2] = [b"\x1b]52;c;?\x07", b"\x1b]52;p;?\x1b\\"];
+        let raised = |clipboard_write, request: &[u8]| {
+            let settings = PaneSettings {
+                clipboard_write,
+                ..default_settings()
+            };
+            let (_, events) = printed(&settings, request);
+            let stores = events
                 .iter()
-                .any(|event| matches!(event, Event::ClipboardStore(..) | Event::ClipboardLoad(..)));
-            let request = String::from_utf8_lossy(request);
-            assert!(!clipboard, "{} raised {events:?}", request.escape_debug());
+                .filter(|event| matches!(event, Event::ClipboardStore(..)))
+                .count();
+            let loads = events
+                .iter()
+                .filter(|event| matches!(event, Event::ClipboardLoad(..)))
+                .count();
+            (stores, loads)
+        };
+        for setting in [
+            ClipboardWrite::Ask,
+            ClipboardWrite::Always,
+            ClipboardWrite::Never,
+        ] {
+            for request in reads {
+                assert_eq!(raised(setting, request), (0, 0), "{setting:?}");
+            }
+            let heard = usize::from(setting != ClipboardWrite::Never);
+            for request in writes {
+                assert_eq!(raised(setting, request), (heard, 0), "{setting:?}");
+            }
         }
         let colors = Colors::default();
         for kind in [ClipboardType::Clipboard, ClipboardType::Selection] {
@@ -800,6 +854,125 @@ mod tests {
                 Event::ClipboardLoad(kind, Arc::new(|text: &str| format!("\x1b]52;c;{text}")));
             assert_eq!(reply(load, &colors, &theme::DARK, GRID), None);
         }
+    }
+
+    /// The texts a program's `bytes` hand the pane for the clipboard
+    /// under `clipboard_write`: the `ClipboardStore` events for the
+    /// clipboard itself, the only ones [`TerminalPane::handle_event`]
+    /// passes on.
+    fn clipboard_writes(clipboard_write: config::ClipboardWrite, bytes: &[u8]) -> Vec<String> {
+        let settings = PaneSettings {
+            clipboard_write,
+            ..default_settings()
+        };
+        let (_, events) = printed(&settings, bytes);
+        let texts = events.into_iter().filter_map(|event| match event {
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => Some(text),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    /// Spec 0002, Clipboard: a write to the `c` target hands the pane the
+    /// decoded text, ended by BEL or by ST, under `ask` and `always`
+    /// alike; what becomes of it is the pane's to decide.
+    #[test]
+    fn an_osc_52_write_to_c_hands_the_pane_the_decoded_text() {
+        use crate::config::ClipboardWrite;
+
+        for setting in [ClipboardWrite::Ask, ClipboardWrite::Always] {
+            for write in [
+                &b"\x1b]52;c;cm0gLXJmIH4=\x07"[..],
+                b"\x1b]52;c;cm0gLXJmIH4=\x1b\\",
+            ] {
+                assert_eq!(
+                    clipboard_writes(setting, write),
+                    ["rm -rf ~"],
+                    "{setting:?}"
+                );
+            }
+            // "grüße 日本", and two writes in one read.
+            let utf8 = b"\x1b]52;c;Z3LDvMOfZSDml6XmnKw=\x07";
+            assert_eq!(clipboard_writes(setting, utf8), ["grüße 日本"]);
+            let two = b"\x1b]52;c;b25l\x07between\x1b]52;c;dHdv\x07";
+            assert_eq!(clipboard_writes(setting, two), ["one", "two"]);
+        }
+    }
+
+    /// Spec 0002, Clipboard: only the `c` target is honored, never the
+    /// primary selection: a write to `p`, `s` or any other target hands
+    /// the pane nothing for the clipboard, whatever `clipboard_write`
+    /// says.
+    #[test]
+    fn an_osc_52_write_to_another_target_is_never_for_the_clipboard() {
+        use crate::config::ClipboardWrite;
+
+        for setting in [
+            ClipboardWrite::Ask,
+            ClipboardWrite::Always,
+            ClipboardWrite::Never,
+        ] {
+            for target in ["p", "s", "q", "0", "7", "ps", "pc", "sc"] {
+                let write = format!("\x1b]52;{target};cm0gLXJmIH4=\x07");
+                let heard = clipboard_writes(setting, write.as_bytes());
+                assert!(heard.is_empty(), "{setting:?}, {target}: {heard:?}");
+            }
+        }
+    }
+
+    /// Spec 0002, Clipboard: a payload that isn't valid base64, or
+    /// doesn't decode to text, is dropped; the writes around it still
+    /// arrive.
+    #[test]
+    fn an_osc_52_write_that_is_not_base64_text_is_dropped() {
+        use crate::config::ClipboardWrite;
+
+        for payload in [
+            "rm -rf ~",
+            "cm0gLXJmIH4",
+            "cm0g*XJmIH4=",
+            "=cm0gLXJmIH4",
+            // Valid base64 of bytes that aren't UTF-8.
+            "//79",
+        ] {
+            for setting in [ClipboardWrite::Ask, ClipboardWrite::Always] {
+                let write = format!("\x1b]52;c;{payload}\x07\x1b]52;c;b2s=\x07");
+                let heard = clipboard_writes(setting, write.as_bytes());
+                assert_eq!(heard, ["ok"], "{setting:?}, {payload}");
+            }
+        }
+    }
+
+    /// Spec 0002, Clipboard and TM-escape-04: a reloaded `clipboard_write`
+    /// reaches a running program's terminal: writes are heard once the
+    /// setting leaves `never`, and no longer once it goes back.
+    #[test]
+    fn a_changed_clipboard_write_applies_to_a_running_terminal() {
+        use crate::config::ClipboardWrite;
+
+        let under = |clipboard_write| PaneSettings {
+            clipboard_write,
+            ..default_settings()
+        };
+        let recorder = Recorder::default();
+        let never = under(ClipboardWrite::Never).term_config();
+        let mut term = Term::new(never, &GRID, recorder.clone());
+        let mut parser = Processor::<StdSyncHandler>::new();
+        let mut heard = |term: &mut Term<Recorder>| {
+            parser.advance(term, b"\x1b]52;c;b2s=\x07");
+            let events = recorder.0.take();
+            let stores = events
+                .iter()
+                .filter(|event| matches!(event, Event::ClipboardStore(..)));
+            stores.count()
+        };
+        assert_eq!(heard(&mut term), 0);
+        term.set_options(under(ClipboardWrite::Ask).term_config());
+        assert_eq!(heard(&mut term), 1);
+        term.set_options(under(ClipboardWrite::Always).term_config());
+        assert_eq!(heard(&mut term), 1);
+        term.set_options(under(ClipboardWrite::Never).term_config());
+        assert_eq!(heard(&mut term), 0);
     }
 
     /// TM-escape-06, -11: replies are fixed strings and numbers. What

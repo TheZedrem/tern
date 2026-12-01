@@ -42,6 +42,13 @@ pub enum Change {
     /// Plugin `id`'s entry under `plugins:` written whole as `entry`
     /// (spec 0016, flows 2 and 8).
     Plugin { id: String, entry: PluginSettings },
+    /// The top-level list `key` written as `items`, in flow style like
+    /// `[sofka, k9s]`. `reads` is how the loaded config says it.
+    List {
+        key: &'static str,
+        items: Vec<String>,
+        reads: fn(&Config) -> Vec<String>,
+    },
 }
 
 impl Change {
@@ -53,6 +60,7 @@ impl Change {
             Change::Bind { command, .. } => format!("keybindings (for {command})"),
             Change::Profile { id, .. } => format!("profiles.{id}"),
             Change::Plugin { id, .. } => format!("plugins.{id}"),
+            Change::List { key, .. } => (*key).to_owned(),
         }
     }
 
@@ -84,6 +92,10 @@ impl Change {
             Change::Plugin { id, entry } => {
                 yaml::upsert(text, &["plugins", id], &plugin_lines(id, entry))
             }
+            Change::List { key, items, .. } => {
+                let items: Vec<String> = items.iter().map(|item| yaml::scalar(item)).collect();
+                yaml::set_list(text, &[key], &format!("[{}]", items.join(", ")))
+            }
         }
     }
 
@@ -114,6 +126,7 @@ impl Change {
                 config.profiles.iter().any(|found| found.id == *id) == profile.is_some()
             }
             Change::Plugin { id, entry } => config.plugins.get(id) == Some(entry),
+            Change::List { items, reads, .. } => reads(config) == *items,
         }
     }
 
@@ -1075,5 +1088,285 @@ theme:
         let home = Path::new(r"C:\Users\me");
         let picked = Path::new(r"C:\Users\me\.ssh\id_ed25519");
         assert_eq!(home_relative(picked, Some(home)), "~/.ssh/id_ed25519");
+    }
+
+    /// What "Always allow this program" and the settings field write:
+    /// `clipboard_programs` as `items` (spec 0002, Clipboard).
+    fn programs(items: &[&str]) -> Change {
+        Change::List {
+            key: "clipboard_programs",
+            items: items.iter().map(|item| (*item).to_owned()).collect(),
+            reads: |config| config.clipboard_programs.clone(),
+        }
+    }
+
+    /// The template's line for `key`.
+    fn template_line(key: &str) -> &'static str {
+        let line = TEMPLATE.lines().find(|line| line.starts_with(key));
+        line.expect("the template has the key")
+    }
+
+    /// Spec 0002, Clipboard and spec 0009, in-place edits: listing
+    /// programs on the template rewrites the `clipboard_programs` line
+    /// alone, keeps that line's comment, and reads back as the names
+    /// listed.
+    #[test]
+    fn listing_clipboard_programs_on_the_template_changes_only_its_line() {
+        let line = template_line("clipboard_programs:");
+        let (_, comment) = line.split_once(" # ").expect("the line has a comment");
+        for (items, written) in [
+            (&["sofka"][..], "[sofka]"),
+            (&["sofka", "k9s"], "[sofka, k9s]"),
+            (&[], "[]"),
+        ] {
+            let edited = programs(items).edited(TEMPLATE).unwrap();
+            let (gone, added) = changed(TEMPLATE, &edited);
+            if items.is_empty() {
+                assert_eq!(edited, TEMPLATE, "an empty list is what the template says");
+                continue;
+            }
+            assert_eq!(gone, [line], "{items:?}");
+            assert_eq!(
+                added,
+                [format!("clipboard_programs: {written} # {comment}")],
+                "{items:?}"
+            );
+            let loaded = parse(&edited);
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(loaded.config.clipboard_programs, items);
+        }
+    }
+
+    /// Spec 0002, Clipboard: a config without the key gets it, and
+    /// nothing else changes.
+    #[test]
+    fn listing_clipboard_programs_adds_the_key_where_it_is_missing() {
+        let edited = programs(&["sofka"]).edited(TWO_PROFILES).unwrap();
+        let (gone, added) = changed(TWO_PROFILES, &edited);
+        assert!(gone.is_empty(), "{gone:?}");
+        let added: Vec<&String> = added.iter().filter(|line| !line.is_empty()).collect();
+        assert_eq!(added, ["clipboard_programs: [sofka]"]);
+        let loaded = parse(&edited);
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.clipboard_programs, ["sofka"]);
+        assert_eq!(loaded.config.profiles, parse(TWO_PROFILES).config.profiles);
+
+        let empty = programs(&["sofka", "k9s"]).edited("").unwrap();
+        assert_eq!(parse(&empty).config.clipboard_programs, ["sofka", "k9s"]);
+    }
+
+    /// Spec 0002, Clipboard: "Always allow this program" adds to a list
+    /// the file already has, on its line, and removing every name leaves
+    /// an empty list; the line's comment and the lines around it stay.
+    #[test]
+    fn a_listed_clipboard_program_is_added_and_removed_on_the_lists_line() {
+        let text = "scrollback: 500\nclipboard_programs: [sofka]  # mine\nfont:\n  size: 13 # pt\n";
+        for (items, written) in [
+            (&["sofka", "k9s"][..], "[sofka, k9s]"),
+            (&["k9s"], "[k9s]"),
+            (&[], "[]"),
+        ] {
+            let edited = programs(items).edited(text).unwrap();
+            let (gone, added) = changed(text, &edited);
+            assert_eq!(gone, ["clipboard_programs: [sofka]  # mine"], "{items:?}");
+            assert_eq!(
+                added,
+                [format!("clipboard_programs: {written}  # mine")],
+                "{items:?}"
+            );
+            assert_eq!(parse(&edited).config.clipboard_programs, items);
+        }
+        // A key without a value, and a flow list holding brackets in a
+        // quoted name and in its comment.
+        for text in [
+            "clipboard_programs:\nscrollback: 500\n",
+            "clipboard_programs: [\"a]\", sofka] # like [x]\nscrollback: 500\n",
+        ] {
+            let edited = programs(&["k9s"]).edited(text).unwrap();
+            let loaded = parse(&edited);
+            assert_eq!(loaded.config.clipboard_programs, ["k9s"], "{text}");
+            assert_eq!(loaded.config.scrollback, 500, "{text}");
+            assert_eq!(edited.lines().count(), text.lines().count(), "{edited}");
+        }
+    }
+
+    /// Spec 0009, in-place edits and AC 6: a `clipboard_programs` the
+    /// file writes as a block list, or as a flow list over several lines,
+    /// can't be rewritten on its line. The change is refused with a
+    /// message naming the key, and the file is never half-rewritten.
+    #[test]
+    fn a_clipboard_programs_list_over_several_lines_is_refused_not_corrupted() {
+        for text in [
+            "clipboard_programs:\n  - sofka\n  - k9s\nscrollback: 500\n",
+            "clipboard_programs:\n- sofka\nscrollback: 500\n",
+            "clipboard_programs: [sofka,\n  k9s]\nscrollback: 500\n",
+            "clipboard_programs: &mine [sofka]\nscrollback: 500\n",
+        ] {
+            let change = programs(&["sofka", "vim"]);
+            match change.edited(text) {
+                Err(why) => assert!(why.contains("clipboard_programs"), "{why}"),
+                // Rewritten after all: then it must be whole.
+                Ok(edited) => {
+                    let loaded = parse(&edited);
+                    assert!(loaded.notices.is_empty(), "{text}: {:?}", loaded.notices);
+                    assert_eq!(loaded.config.clipboard_programs, ["sofka", "vim"], "{text}");
+                    assert_eq!(loaded.config.scrollback, 500, "{text}");
+                }
+            }
+        }
+        let block = "clipboard_programs:\n  - sofka\n  - k9s\nscrollback: 500\n";
+        assert!(programs(&["sofka", "vim"]).edited(block).is_err());
+    }
+
+    /// Spec 0002, Clipboard: every name a program can have reads back as
+    /// that name, also one YAML would read as a number, a boolean or
+    /// null when written plainly.
+    #[test]
+    fn listed_clipboard_programs_read_back_exactly_whatever_their_names() {
+        let names = [
+            "7z",
+            "true",
+            "false",
+            "null",
+            "yes",
+            "no",
+            "on",
+            "off",
+            "y",
+            "n",
+            "1.5",
+            "0x1f",
+            "1e3",
+            "007",
+            "c++",
+            "node.js",
+            "-",
+            "--",
+            "+",
+            ".",
+            "_",
+            "-x",
+            ".inf",
+            ".nan",
+            "-1",
+            "+1",
+            "a-b_c.d+e",
+        ];
+        let edited = programs(&names).edited(TEMPLATE).unwrap();
+        let loaded = parse(&edited);
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.clipboard_programs, names);
+        // Each alone too, and in a file without the key.
+        for name in names {
+            for text in [TEMPLATE, TWO_PROFILES] {
+                let edited = programs(&[name]).edited(text).unwrap();
+                assert_eq!(parse(&edited).config.clipboard_programs, [name], "{name}");
+            }
+        }
+    }
+
+    /// Spec 0002, Clipboard: what isn't a program's name is never
+    /// written to the list: it wouldn't read back, so the change is
+    /// refused.
+    #[test]
+    fn a_clipboard_program_that_would_not_read_back_is_never_written() {
+        for bad in ["my prog", "/usr/bin/vim", "Sofka", "sofka.exe", ""] {
+            assert!(programs(&["k9s", bad]).edited(TEMPLATE).is_err(), "{bad:?}");
+        }
+        assert!(programs(&["sofka", "sofka"]).edited(TEMPLATE).is_err());
+    }
+
+    /// What "Always allow all programs" and the settings row write:
+    /// `clipboard_write: value` (spec 0002, Clipboard).
+    fn clipboard_write(value: &str) -> Change {
+        Change::Set {
+            path: vec!["clipboard_write"],
+            value: value.into(),
+            reads: |config| super::super::clipboard_write_name(config).to_owned(),
+        }
+    }
+
+    /// Spec 0002, Clipboard and spec 0009, in-place edits: "Always allow
+    /// all programs" on the template rewrites the value of the
+    /// `clipboard_write` line alone, comment kept, and reads back as
+    /// `always`; `never` and back to `ask` likewise.
+    #[test]
+    fn setting_clipboard_write_on_the_template_changes_only_its_line() {
+        use crate::config::ClipboardWrite;
+
+        let line = template_line("clipboard_write:");
+        let (_, comment) = line.split_once("# ").expect("the line has a comment");
+        for (value, expected) in [
+            ("always", ClipboardWrite::Always),
+            ("never", ClipboardWrite::Never),
+        ] {
+            let edited = clipboard_write(value).edited(TEMPLATE).unwrap();
+            let (gone, added) = changed(TEMPLATE, &edited);
+            assert_eq!(gone, [line], "{value}");
+            assert_eq!(added.len(), 1, "{added:?}");
+            assert!(
+                added[0].starts_with(&format!("clipboard_write: {value} ")),
+                "{added:?}"
+            );
+            assert!(added[0].ends_with(comment), "{added:?}");
+            let loaded = parse(&edited);
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(loaded.config.clipboard_write, expected);
+            let back = clipboard_write("ask").edited(&edited).unwrap();
+            assert_eq!(parse(&back).config.clipboard_write, ClipboardWrite::Ask);
+        }
+        // A config without the key gets it.
+        let edited = clipboard_write("always").edited(TWO_PROFILES).unwrap();
+        let (gone, added) = changed(TWO_PROFILES, &edited);
+        assert!(gone.is_empty(), "{gone:?}");
+        let added: Vec<&String> = added.iter().filter(|line| !line.is_empty()).collect();
+        assert_eq!(added, ["clipboard_write: always"]);
+    }
+
+    /// Spec 0002, Clipboard: nothing writes a `clipboard_write` other
+    /// than `ask`, `always` or `never`; such a write doesn't read back
+    /// and is refused.
+    #[test]
+    fn a_clipboard_write_other_than_its_three_values_is_never_written() {
+        for value in ["sometimes", "Always", "true", "\"\""] {
+            assert!(clipboard_write(value).edited(TEMPLATE).is_err(), "{value}");
+        }
+    }
+
+    /// Spec 0002, Clipboard: the two lasting answers are written to
+    /// `config.yaml`. Saved the way the workspace saves a change, into a
+    /// folder without a config, they leave the template with
+    /// `clipboard_write: always` and the program listed; a second
+    /// program joins the first, and the file loads without a notice.
+    #[test]
+    fn the_lasting_clipboard_answers_are_saved_to_the_config_file() {
+        use crate::config::{ClipboardWrite, save_edit};
+
+        let dir = crate::config::tests::TempDir::new("clipboard-answers");
+        let path = dir.path().join("config.yaml");
+        let save = |change: Change| save_edit(&path, |text| change.edited(text));
+        save(programs(&["sofka"])).expect("saved");
+        save(programs(&["sofka", "k9s"])).expect("saved");
+        save(clipboard_write("always")).expect("saved");
+        let loaded = crate::config::load(&path);
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.config.clipboard_programs, ["sofka", "k9s"]);
+        assert_eq!(loaded.config.clipboard_write, ClipboardWrite::Always);
+        let text = std::fs::read_to_string(&path).expect("the config was written");
+        let (gone, added) = changed(TEMPLATE, &text);
+        assert_eq!(gone.len(), added.len(), "{gone:?} {added:?}");
+        assert!(
+            gone.iter()
+                .all(|line| line.starts_with("clipboard_") || line.trim_start().starts_with('#')),
+            "{gone:?}"
+        );
+
+        // A list the file writes as a block is left alone, and the save
+        // says so.
+        let block = "clipboard_programs:\n  - sofka\n";
+        std::fs::write(&path, block).expect("write the config");
+        let refused = save(programs(&["sofka", "k9s"])).expect_err("refused");
+        assert!(refused.contains("clipboard_programs"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(block));
     }
 }
