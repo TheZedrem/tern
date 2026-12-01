@@ -1,6 +1,7 @@
 //! The tab bar, top or side, which doubles as the title bar when the
 //! compositor draws no frame (spec 0003), and renaming tabs.
 
+use super::menus::Target;
 use super::splits::DraggedPane;
 use super::tabs::TabId;
 use super::tree::LeafId;
@@ -10,8 +11,8 @@ use crate::config::{Profile, TabBarSide};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Decorations, Entity, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -152,6 +153,18 @@ impl Workspace {
         }
     }
 
+    /// A right click on tab `id` opens its menu where the pointer is (spec
+    /// 0023, flow 1).
+    fn tab_menu_opener(
+        id: TabId,
+        cx: &Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            this.open_menu(Target::Tab(id), event.position, window, cx);
+        })
+    }
+
     pub(super) fn render_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> TabBar {
         let renaming = self.rename.as_ref().map(|rename| rename.tab);
         let settings = Self::settings_button("settings-button", cx);
@@ -198,6 +211,7 @@ impl Workspace {
                 .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.middle_click_tab(event, ix, window, cx);
                 }))
+                .on_mouse_down(MouseButton::Right, Self::tab_menu_opener(tab.id, cx))
                 // The whole tab is the drag handle, except while its rename
                 // field needs the mouse for selecting text.
                 .when(!is_renaming, |this| {
@@ -336,6 +350,7 @@ impl Workspace {
                 .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.middle_click_tab(event, ix, window, cx);
                 }))
+                .on_mouse_down(MouseButton::Right, Self::tab_menu_opener(tab.id, cx))
                 .when(!is_renaming, |row| {
                     let dragged = DraggedTab {
                         index: ix,

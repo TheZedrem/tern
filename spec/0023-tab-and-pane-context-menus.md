@@ -1,137 +1,149 @@
 ---
-status: draft        # draft | approved | implemented
+status: implemented  # draft | approved | implemented
 phase: 3
 tasks: [T-116]
-related: [spec 0003, spec 0004, spec 0007, spec 0008]
+related: [spec 0002, spec 0003, spec 0004, spec 0007, spec 0008]
 ---
 
 # Spec: Tab and pane context menus and middle-click close
 
-Adds a right-click menu on tabs and on panes within a tab, and middle-click to
-close a tab or pane. Pins which actions the menus offer and how the close paths
-reuse the existing ones, so an SFTP edit prompt or a last-tab rule still applies.
+Adds a right-click menu on tabs and on the panes of a split tab, and a
+middle-click that closes a pane. Pins where the pane's menu opens, what each
+item does, and that closing still asks about SFTP edits.
+
+Approved by the owner on 2026-12-01, with the answers to the draft's open
+questions written in below.
 
 ## Problem & goal
 
-Closing, cloning and resetting a tab or pane today needs a keyboard shortcut or
-the palette. Users who work with the mouse want the same actions where the tab
-or pane is.
+Cloning, closing or restarting a tab or pane today needs a keyboard shortcut
+or the palette, and restarting and cloning don't exist at all. Users who
+work with the mouse want these where the tab or pane is.
 
-Done means: right-clicking a tab or pane shows its menu, middle-clicking a tab
-or pane closes it, and every item runs the same code path as its command.
+Done means: right-clicking a tab or a pane's grab handle shows its menu, a
+middle click on the handle closes the pane, and every item acts on the tab or
+pane that was clicked.
 
 ## Scope
 
 **In scope:**
 
-- A context menu on a tab: Clone, Rename, Close, Close others, Reset.
-- A context menu on a pane: Split right, Split down, Zoom, Clone, Close, Reset.
-- Middle-click on a tab closes that tab.
-- Middle-click on a pane closes that pane.
+- A menu on a tab, in the tab bar and the side list: Clone, Rename, Close,
+  Close others, Restart.
+- A menu on a pane's grab handle (spec 0007): Split right, Split down, Zoom,
+  Clone, Close, Restart.
+- A middle click on a pane's grab handle closes that pane.
+- Commands for what is new: `tab.clone`, `tab.closeOthers`, `tab.restart`,
+  `pane.restart`.
 
-**Out of scope** (say where each item lives instead: a later phase, *Later*, never):
+**Out of scope:**
 
-- Menus for the sidebar, the file browser and plugin panels.
-- Drag-to-reorder tabs (spec 0003 owns tab order).
-- Custom menu items from plugins (*Later*, with spec 0016's commands).
+- A menu or a close gesture inside the terminal itself: a right click there
+  pastes and a middle click pastes the primary selection, as spec 0002
+  pins. Never.
+- Menus for the sidebar, the file browser and plugin panels (their own specs).
+- Menu items from plugins (*Later*, with spec 0016's commands).
+- Middle-click on a tab: spec 0003 already closes it.
 
 ## Design
 
 ### Affected areas
 
-- `src/layout/tabs.rs`, `src/layout/chrome.rs`: tab bar hit handling and the tab menu.
-- `src/layout/` pane rendering: the pane menu and middle-click on a pane.
-- `src/layout/closing.rs`: close entry points used by the menus and middle-click.
+- `src/layout/menus.rs` (new): the open menu, its items and what each does.
+- `src/layout/chrome.rs`, `src/layout/splits.rs`: the right click on a tab,
+  the right and middle click on a grab handle.
+- `src/layout/closing.rs`: closing every other tab as one close.
+- `src/commands/mod.rs`: the four new commands.
 
 ### Model
 
-- A menu item runs the same action as its command in spec 0004 (`tab.close`,
-  `pane.close`, `pane.zoom`, and so on). The menu adds no separate behavior.
-- Clone opens a new tab (tab) or split (pane) with the source's profile and
-  working directory. A pane whose directory cannot be read clones into the
-  profile's default directory.
-- Reset clears the pane's terminal state (screen and scrollback reset, the
-  program keeps running). The exact meaning is in Open questions.
-- Close and middle-click go through `Workspace::close` (spec 0008, flow 3):
-  pending SFTP edits still get the prompt.
-
-### Module surface
-
-- `Workspace::tab_menu(ix)` and `Workspace::pane_menu(leaf)` build the menus
-  from the same action types the keymap uses.
-- Middle-click calls `ask_close_tab` / `close` directly; it does not go through
-  the keymap.
+- **Where the pane menu is [load-bearing].** The grab handle is the only
+  place a pane takes a right click for a menu or a middle click to close.
+  The handle shows on the panes of a split tab that isn't zoomed, so a tab
+  of one pane has no pane menu; its tab menu does the same.
+- **The clicked one, not the focused one.** A tab's items act on that tab
+  without showing it first; only Clone and Rename change what is shown. A
+  pane's items focus that pane and then act on it.
+- **Clone (tab):** a new tab right after it, with one pane: the profile and
+  working directory of the tab's focused pane, as a split takes them (spec
+  0003, flow 1). The program a pane runs is never copied, and neither is
+  its output.
+- **Clone (pane):** a split of that pane with the same profile and
+  directory, to the right if there is room, else below, else nothing.
+- **Restart:** the pane's program is stopped and its profile, as configured
+  now, starts again in the same pane and working directory, with an empty
+  scrollback. An SSH pane connects again. Nothing asks first, as for Close.
+  A tab restarts each of its terminal panes; a files pane is left alone,
+  and so is the pane's SFTP sidebar. A restored tab that was never shown
+  has started nothing yet, so Restart leaves it waiting: its panes start
+  when it is first shown (spec 0003, flow 6).
+- **Close, Close others:** through `Workspace::close` (spec 0008, flow 3), so
+  SFTP edits that would go are asked about once, for all the tabs closing.
+- Split right, Split down, Zoom, Close and Rename are the commands of spec
+  0004, run on the clicked tab or pane.
 
 ### Flows
 
-1. Right-click a tab: its menu opens at the pointer, the tab is focused, and
-   Escape or a click elsewhere closes the menu with no change.
-2. Choose Clone on a tab: a new tab opens beside it, same profile and working
-   directory.
-3. Choose Close on a tab with unsent SFTP edits: the spec 0008 prompt shows
-   before anything closes.
-4. Middle-click a tab: it closes as Close does, with the same prompt in flow 3.
-5. Middle-click a pane: it closes as `pane.close` does. A pane that is the last
-   in its tab follows spec 0003's last-tab rule.
-6. Right-click a pane: the menu opens; choosing Split right or Split down uses
-   the pane as the split source.
-7. Right-click on the tab's own close button: the tab menu opens, not a close.
-8. A right-click or middle-click while a menu is open closes the menu first and
-   does nothing else.
-9. A pane that has no program left to stop (restored and never started) closes
-   without a prompt, as it does today.
+1. Right-click a tab: its menu opens at the pointer. Escape or a click
+   elsewhere closes it and nothing changes.
+2. Right-click another tab or handle while a menu is open: that one's menu
+   replaces it.
+3. Clone on a tab: the new tab opens right after it and is shown.
+4. Close others on a tab: every other tab closes and the clicked one is
+   shown. With SFTP edits in the others, the prompt of spec 0008 comes
+   first and Cancel keeps them all. With one tab open, the item is disabled.
+5. Restart on a pane whose program has exited, failed to start, or waits
+   for Enter to connect: the profile starts.
+6. Right-click a pane's grab handle: the pane is focused and its menu opens.
+7. Middle-click a grab handle: the pane closes as `pane.close` does, the
+   SFTP prompt included.
+8. `tab.restart` and `pane.restart` from the palette act on the shown tab
+   and the focused pane; on a files pane `pane.restart` does nothing.
 
 ### Startup impact
 
-Nothing. The menus are built on the first right-click and the handlers are
-ordinary view listeners. Boot path unchanged, no TTFP measurement needed.
+Nothing. A menu is built when it's opened; the boot path is unchanged.
 
 ### Platform notes
 
-- **Windows 11:** right-click and middle-click arrive as normal mouse events
-  through GPUI. A pane's program may use mouse reporting (vim, tmux); those
-  programs must not receive a middle-click that the terminal handles itself.
-  Check that case on Windows, where ConPTY forwards mouse modes.
-- **Linux (Wayland):** middle-click is the primary-selection paste in many
-  terminals. Middle-click on a pane takes over that gesture, which the Open
-  questions decide.
+- **Windows 11 and Linux (Wayland):** the same. The grab handle sits above
+  the terminal and takes its own clicks, so a program with mouse reporting
+  (vim, tmux) gets no click that lands on the handle, and keeps every
+  click that lands on the terminal.
+- **Windows 11:** a restarted pane starts in the working directory its shell
+  reported (spec 0002, cwd), else the profile's own.
 - **macOS:** only needs to compile.
 
 ### Security & privacy
 
-Nothing stored. Clone copies the profile and directory only, never pane output
-or scrollback (architecture §Ground rules). No new trust boundary crossed: the
-menus call the existing close, split and clone paths.
+Nothing stored. Clone and Restart take a profile's ID and a directory, never
+a pane's output (architecture §Ground rules). No trust boundary is crossed:
+the menus call the existing start, split and close paths.
 
 ## Acceptance criteria
 
-1. Right-clicking a tab opens its menu at the pointer; Escape and a click outside
-   close it with no change to the tabs (Windows and Linux).
-2. Clone on a tab opens a new tab on the same profile and working directory;
-   the source tab is unchanged.
-3. Middle-click on a tab closes it; with unsent SFTP edits in it, the spec 0008
-   prompt appears first and Cancel keeps the tab.
-4. Middle-click on a pane closes only that pane; the other panes in the tab keep
-   running and keep their focus.
-5. Middle-click on the last pane of the last tab follows `close_last_tab`.
-6. Right-clicking a pane offers Split right and Split down, and each splits the
-   right-clicked pane, not the focused one.
-7. A middle-click or right-click while a menu is open closes the menu and does
-   not also close a tab or pane.
-8. A pane running `vim` or `tmux` with mouse reporting on receives its
-   middle-click, not a terminal paste or close (Windows; checked on the ConPTY
-   path).
-9. Every menu item triggers the same behavior as its keyboard command in the
-   palette, including the SFTP prompt on close.
+1. Right-clicking a tab, in the bar or the side list, opens a menu with
+   Clone, Rename, Close, Close others and Restart; Escape closes it with the
+   tabs unchanged.
+2. Clone on a tab that isn't shown opens a new tab right after it, shown,
+   with one pane on the profile of the source tab's focused pane; the source
+   tab is unchanged.
+3. Close on a tab that isn't shown closes that tab and keeps the shown one.
+4. Close others on the second of three tabs leaves only that tab, shown; with
+   unsent SFTP edits in another tab the spec 0008 prompt appears first and
+   Cancel keeps all three.
+5. Restart on a pane replaces its program with a fresh one of the same
+   profile in the same place in the split; the other panes keep running.
+6. Restart on a tab restarts each of its terminal panes and no pane of
+   another tab.
+7. A pane of a split tab shows a menu on a right click of its grab handle
+   with Split right, Split down, Zoom, Clone, Close and Restart, and Split
+   right splits that pane even when another pane had the focus.
+8. A middle click on a pane's grab handle closes only that pane.
+9. A right click inside the terminal still pastes and opens no menu.
+10. `tab.clone`, `tab.closeOthers`, `tab.restart` and `pane.restart` are in
+    the palette and bindable by ID, with no default key.
 
 ## Open questions
 
-- **Middle-click on a pane vs. paste.** On Linux, middle-click pastes the
-  primary selection in many terminals. Options: (a) middle-click closes a pane
-  only when the program has no mouse reporting; (b) middle-click on a pane
-  always pastes and closing is menu-only. Recommendation: (a).
-- **Reset.** Does it clear the screen and scrollback only, or also send the
-  terminal reset sequence to the program? Recommendation: clear only, so a
-  running program is not disturbed.
-- **Clone of a pane running a program.** Clone starts a fresh shell in the same
-  directory, not the program. Confirm.
+None.

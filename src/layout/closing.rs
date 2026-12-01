@@ -18,6 +18,8 @@ use std::rc::Rc;
 pub(super) enum Closing {
     Pane(LeafId),
     Tab(TabId),
+    /// Every tab but this one (spec 0023).
+    OtherTabs(TabId),
     Window,
 }
 
@@ -33,6 +35,13 @@ impl Workspace {
                 .find(|tab| tab.id == id)
                 .map(|tab| tab.root.leaves())
                 .unwrap_or_default(),
+            Closing::OtherTabs(keep) => self
+                .tabs
+                .tabs()
+                .iter()
+                .filter(|tab| tab.id != keep)
+                .flat_map(|tab| tab.root.leaves())
+                .collect(),
             Closing::Window => self
                 .tabs
                 .tabs()
@@ -76,6 +85,18 @@ impl Workspace {
                     self.close_tab(ix, window, cx);
                 }
             }
+            Closing::OtherTabs(keep) => {
+                // Without the tab to keep, this would close them all.
+                if self.tabs.index_of(keep).is_none() {
+                    return;
+                }
+                while let Some(ix) = self.tabs.tabs().iter().position(|tab| tab.id != keep) {
+                    for leaf in self.tabs.close_tab(ix).0 {
+                        self.stop_pane(leaf, cx);
+                    }
+                }
+                self.show_active(window, cx);
+            }
             Closing::Window => {
                 self.window_may_close = true;
                 window.remove_window();
@@ -98,7 +119,12 @@ impl Workspace {
         let what = match closing {
             Closing::Pane(_) => "this pane",
             Closing::Tab(_) => "this tab",
+            Closing::OtherTabs(_) => "the other tabs",
             Closing::Window => "this window",
+        };
+        let warning = match closing {
+            Closing::OtherTabs(_) => "Their SFTP edit copies are deleted when they close:",
+            _ => "Its SFTP edit copies are deleted when it closes:",
         };
         let lines: Vec<SharedString> = edits
             .iter()
@@ -140,7 +166,7 @@ impl Workspace {
                     .flex_col()
                     .gap(px(4.))
                     .text_sm()
-                    .child("Its SFTP edit copies are deleted when it closes:")
+                    .child(warning)
                     .children(
                         lines
                             .iter()

@@ -16,6 +16,15 @@ actions!(
         ClosePane,
         CloseTab,
         RenameTab,
+        /// Opens a tab like the shown one right after it (spec 0023).
+        CloneTab,
+        /// Closes every tab but the shown one (spec 0023).
+        CloseOtherTabs,
+        /// Starts the program of each of the shown tab's panes again
+        /// (spec 0023).
+        RestartTab,
+        /// Starts the focused pane's program again (spec 0023).
+        RestartPane,
         NextTab,
         PreviousTab,
         SplitRight,
@@ -171,6 +180,14 @@ pub const COMMANDS: &[AppCommand] = &[
     command("pane.close", Some("Close pane"), || Box::new(ClosePane)),
     command("tab.close", Some("Close tab"), || Box::new(CloseTab)),
     command("tab.rename", Some("Rename tab"), || Box::new(RenameTab)),
+    command("tab.clone", Some("Clone tab"), || Box::new(CloneTab)),
+    command("tab.closeOthers", Some("Close other tabs"), || {
+        Box::new(CloseOtherTabs)
+    }),
+    command("tab.restart", Some("Restart tab"), || Box::new(RestartTab)),
+    command("pane.restart", Some("Restart pane"), || {
+        Box::new(RestartPane)
+    }),
     command("tab.next", Some("Next tab"), || Box::new(NextTab)),
     command("tab.previous", Some("Previous tab"), || {
         Box::new(PreviousTab)
@@ -592,5 +609,36 @@ mod tests {
             "runs {}",
             action.name()
         );
+    }
+
+    /// Spec 0023, AC10: `tab.clone`, `tab.closeOthers`, `tab.restart` and
+    /// `pane.restart` are in the palette and bindable by ID, each runs
+    /// its own action, and none has a default key.
+    #[test]
+    fn the_tab_and_pane_menu_commands_are_in_the_palette_bindable_and_unbound_by_default() {
+        let cases: [(&str, &dyn Action); 4] = [
+            ("tab.clone", &CloneTab),
+            ("tab.closeOthers", &CloseOtherTabs),
+            ("tab.restart", &RestartTab),
+            ("pane.restart", &RestartPane),
+        ];
+        for (id, runs) in cases {
+            let command =
+                by_config_id(id).unwrap_or_else(|| panic!("no command has the ID `{id}`"));
+            assert_eq!(command.id, id);
+            assert!(
+                command.title.is_some_and(|title| !title.is_empty()),
+                "`{id}` isn't in the palette"
+            );
+            let action = (command.action)();
+            assert!(action.partial_eq(runs), "`{id}` runs {}", action.name());
+            let bound: Vec<String> = [crate::config::NewTab::Ask, crate::config::NewTab::Default]
+                .into_iter()
+                .flat_map(keymap::defaults_for)
+                .filter(|(_, command)| *command == id)
+                .map(|(key, _)| key)
+                .collect();
+            assert!(bound.is_empty(), "`{id}` is bound to {bound:?} by default");
+        }
     }
 }

@@ -730,6 +730,15 @@ mod tests {
         }
     }
 
+    impl Browser {
+        /// Holds an edit whose changes aren't on the host, as if a file
+        /// was fetched and then saved. For the tests of what a close asks
+        /// (spec 0008, flow 3).
+        pub(crate) fn hold_unsent_edit(&mut self) {
+            self.edits.push(edit(State::Changed));
+        }
+    }
+
     /// A copy of `size` bytes, last modified `seconds` after the epoch.
     fn stat(size: u64, seconds: u64) -> LocalStat {
         (size, UNIX_EPOCH + Duration::from_secs(seconds))

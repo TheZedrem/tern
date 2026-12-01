@@ -735,6 +735,27 @@ mod tests {
             .collect()
     }
 
+    impl TerminalPane {
+        /// The running program's process ID, which tells a program that
+        /// was started again from the one before it. For the tests of the
+        /// modules that restart a pane.
+        pub(crate) fn child_pid(&self) -> Option<u32> {
+            match &self.state {
+                State::Running(running) => running.child_pid,
+                _ => None,
+            }
+        }
+
+        /// The visible rows as text, nothing for a pane without a program.
+        /// For the tests of what reaches a pane's program.
+        pub(crate) fn screen_text(&self) -> String {
+            match &self.state {
+                State::Running(running) => screen(&*running.term.lock()).join("\n"),
+                _ => String::new(),
+            }
+        }
+    }
+
     #[test]
     fn panes_of_an_ssh_profile_reconnect_and_local_ones_dont() {
         let ssh = Profile {

@@ -2,6 +2,8 @@
 //! onto a pane's side, divider drags, and drawing the split tree.
 
 use super::chrome::{DraggedTab, TabGhost};
+use super::closing::Closing;
+use super::menus::Target;
 use super::tabs::Dragged;
 use super::tree::{Axis, Direction, LeafId, Node};
 use super::{Workspace, tree};
@@ -10,11 +12,12 @@ use crate::terminal::pty::{self};
 use crate::theme::{self, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, ElementId, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Div, DragMoveEvent, ElementId,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme;
+use std::path::PathBuf;
 
 /// Thickness of a split divider, in logical pixels.
 pub(super) const DIVIDER: f32 = 4.0;
@@ -92,36 +95,43 @@ impl Workspace {
         if !self.has_room(axis, window) {
             return;
         }
-        let source = self.tabs.active().focused;
-        let (source_profile, source_cwd) = match self.panes.get(&source) {
-            Some(pane) => {
-                let pane = pane.read(cx);
-                (Some(pane.profile().id.clone()), pane.cwd())
-            }
-            // Beside a files pane, a shell starts in the local folder shown.
-            None => (
-                None,
-                self.files
-                    .get(&source)
-                    .and_then(|files| files.pane.read(cx).local_folder(cx)),
-            ),
-        };
+        let (profile, source_cwd) = self.like(self.tabs.active().focused, cx);
         let (profile, cwd) = match picked {
-            Some(profile) => {
-                let cwd = source_cwd.filter(|_| profile.cwd().is_none());
-                (profile, cwd)
+            Some(picked) => {
+                let cwd = source_cwd.filter(|_| picked.cwd().is_none());
+                (picked, cwd)
             }
-            None => {
-                let profile = match source_profile {
-                    Some(id) => self.config.profile_or_default(&id),
-                    None => self.config.default_profile(),
-                };
-                (profile, source_cwd)
-            }
+            None => (profile, source_cwd),
         };
         let leaf = self.tabs.split(axis);
         self.spawn_pane(leaf, profile, cwd, window, cx);
         self.show_active(window, cx);
+    }
+
+    /// What a new pane like `source` starts: the same profile as configured
+    /// now, in the same directory (spec 0003, flow 1).
+    pub(super) fn like(&self, source: LeafId, cx: &App) -> (Profile, Option<PathBuf>) {
+        if let Some(pane) = self.panes.get(&source) {
+            let pane = pane.read(cx);
+            let profile = self.config.profile_or_default(&pane.profile().id);
+            return (profile, pane.cwd());
+        }
+        // A restored pane that never started is still what the session
+        // saved.
+        if let Some(saved) = self
+            .pending
+            .get(&source)
+            .filter(|saved| saved.files.is_none())
+        {
+            let profile = self.config.profile_or_default(&saved.profile);
+            return (profile, saved.cwd.clone());
+        }
+        // Beside a files pane, a shell starts in the local folder shown.
+        let folder = self
+            .files
+            .get(&source)
+            .and_then(|files| files.pane.read(cx).local_folder(cx));
+        (self.config.default_profile(), folder)
     }
 
     /// Whether the focused pane has room for a split along `axis` (spec
@@ -298,9 +308,25 @@ impl Workspace {
         let handle = split.then(|| {
             let title = self.pane_title(leaf, cx);
             grab_handle(leaf, &group, self.theme)
+                .debug_selector(move || format!("pane-handle-{leaf}"))
                 .on_drag(DraggedPane { leaf, title }, |pane, _, _, cx| {
                     cx.new(|_| TabGhost(pane.title.clone()))
                 })
+                // The handle is where a pane takes these clicks; inside
+                // the terminal they paste (spec 0023).
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_menu(Target::Pane(leaf), event.position, window, cx);
+                    }),
+                )
+                .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.close(Closing::Pane(leaf), window, cx);
+                    }
+                }))
         });
         let mark = self
             .drop_target

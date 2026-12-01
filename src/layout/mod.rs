@@ -10,6 +10,7 @@ mod closing;
 mod files;
 mod forwards;
 mod history;
+mod menus;
 mod panes;
 mod plugins;
 mod profiles;
@@ -23,10 +24,9 @@ pub mod tree;
 mod updates;
 
 use crate::commands::{
-    self, CloseTab, CopySelection, DecreaseFontSize, FocusDown, FocusLeft, FocusRight, FocusUp,
-    GoToTab, IncreaseFontSize, NewTab, NextTab, Paste, PluginCommand, PreviousTab, RenameTab,
-    ResetFontSize, Search, SplitDown, SplitDownWithProfile, SplitRight, SplitRightWithProfile,
-    ZoomPane,
+    self, CopySelection, DecreaseFontSize, FocusDown, FocusLeft, FocusRight, FocusUp, GoToTab,
+    IncreaseFontSize, NewTab, NextTab, Paste, PluginCommand, PreviousTab, ResetFontSize, Search,
+    SplitDown, SplitDownWithProfile, SplitRight, SplitRightWithProfile,
 };
 use crate::config::{self, Config, SidebarSide, TabBarSide};
 use crate::files::browser;
@@ -297,6 +297,8 @@ pub struct Workspace {
     closing: Option<Closing>,
     /// The window may close: nothing to ask, or the user answered.
     window_may_close: bool,
+    /// The tab or pane menu that is open (spec 0023).
+    menu: Option<menus::OpenMenu>,
 }
 
 impl Workspace {
@@ -368,6 +370,7 @@ impl Workspace {
             plugins: None,
             closing: None,
             window_may_close: false,
+            menu: None,
         };
         // The compositor's close asks first too, if SFTP edits would go.
         let this = cx.entity().downgrade();
@@ -717,11 +720,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusDown, window, cx| {
                 this.focus_toward(Direction::Down, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomPane, window, cx| {
-                this.tabs.toggle_zoom();
-                this.save_soon(window, cx);
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
                 if let Some(pane) = this.focused_pane() {
                     pane.update(cx, |pane, cx| pane.copy(cx));
@@ -751,12 +749,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::switch_files_target))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
                 this.close(Closing::Window, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.ask_close_tab(this.tabs.active_index(), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RenameTab, window, cx| {
-                this.start_rename(this.tabs.active_index(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &IncreaseFontSize, _, cx| {
                 this.zoom_font(Some(1.0), cx);
@@ -793,7 +785,7 @@ impl Render for Workspace {
             .children(badge);
         // Shadow and resize edges when the compositor draws no frame;
         // nothing otherwise.
-        window_border().child(workspace)
+        window_border().child(self.with_menu_commands(workspace, cx))
     }
 }
 
