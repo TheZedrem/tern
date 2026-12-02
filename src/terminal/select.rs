@@ -40,14 +40,20 @@ pub fn without_controls(text: &str) -> String {
 
 /// The bytes a paste of `text` sends (TM-escape-07): every control
 /// character but tab and line breaks dropped, so the text can neither end a
-/// bracketed paste early nor type an escape sequence; then bracketed when
-/// the program asked for it, else with each line break sent as Enter.
+/// bracketed paste early nor type an escape sequence; each line break sent
+/// as one `\r`, as Enter is; then bracketed when the program asked for it.
+///
+/// A shell reads `\r` and `\n` inside a bracketed paste as a line break
+/// each, so a Windows clipboard's `\r\n` sent as is doubles every line
+/// (T-119).
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    let clean = without_controls(text);
+    let clean = without_controls(text)
+        .replace("\r\n", "\r")
+        .replace('\n', "\r");
     if bracketed {
         format!("\x1b[200~{clean}\x1b[201~").into_bytes()
     } else {
-        clean.replace("\r\n", "\r").replace('\n', "\r").into_bytes()
+        clean.into_bytes()
     }
 }
 
@@ -147,15 +153,60 @@ mod tests {
     }
 
     /// TM-escape-07, AC4: with bracketed paste on, the text goes to the
-    /// program between one `ESC [200~` and one `ESC [201~`, line breaks
-    /// and all. A pasted `ESC [201~` loses its ESC, so it can't end the
-    /// paste early and have the rest run as typed (pastejacking).
+    /// program between one `ESC [200~` and one `ESC [201~`, each line
+    /// break as one `\r` (T-119). A pasted `ESC [201~` loses its ESC, so
+    /// it can't end the paste early and have the rest run as typed
+    /// (pastejacking).
     #[test]
     fn a_bracketed_paste_is_one_paste_that_pasted_text_cant_end_early() {
         assert_eq!(
             pasted("echo hi\x1b[201~\nrm -rf ~\n", true),
-            "\x1b[200~echo hi[201~\nrm -rf ~\n\x1b[201~"
+            "\x1b[200~echo hi[201~\rrm -rf ~\r\x1b[201~"
         );
+    }
+
+    /// T-119, TM-escape-07: a shell reads `\r` and `\n` inside a
+    /// bracketed paste as a line break each, so text from the Windows
+    /// clipboard (`\r\n`) pasted with a blank line after every line.
+    /// Each line break is one `\r`, whether the text ends its lines in
+    /// `\r\n`, `\n` or `\r`, a trailing one included, and no `\n` is
+    /// left in the paste.
+    #[test]
+    fn a_bracketed_paste_sends_each_line_break_as_one_enter() {
+        let sent = "\x1b[200~one\rtwo\rthree\x1b[201~";
+        assert_eq!(pasted("one\r\ntwo\r\nthree", true), sent);
+        assert_eq!(pasted("one\ntwo\nthree", true), sent);
+        assert_eq!(pasted("one\rtwo\rthree", true), sent);
+        assert_eq!(
+            pasted("one\ntwo\r\nthree\rfour\r\n", true),
+            "\x1b[200~one\rtwo\rthree\rfour\r\x1b[201~"
+        );
+    }
+
+    /// T-119: only the line breaks that were doubled go. A blank line in
+    /// the pasted text is two line breaks and stays one blank line,
+    /// bracketed or not; `\r\n\r\n` is neither four breaks nor one.
+    #[test]
+    fn a_blank_line_in_pasted_text_stays_one_blank_line() {
+        for text in ["a\n\nb", "a\r\n\r\nb", "a\r\rb"] {
+            assert_eq!(pasted(text, true), "\x1b[200~a\r\rb\x1b[201~", "{text:?}");
+            assert_eq!(pasted(text, false), "a\r\rb", "{text:?}");
+        }
+    }
+
+    /// T-119: bracketing changes only the markers around a paste. What
+    /// is between them is what the same paste sends unbracketed, so the
+    /// two modes can't drift apart in how they treat line breaks again.
+    #[test]
+    fn a_bracketed_paste_wraps_what_the_same_paste_sends_unbracketed() {
+        for text in ["one\r\ntwo\r\n", "a\n\n\tb\rc", "no line break", ""] {
+            let plain = pasted(text, false);
+            assert_eq!(
+                pasted(text, true),
+                format!("\x1b[200~{plain}\x1b[201~"),
+                "{text:?}"
+            );
+        }
     }
 
     /// TM-escape-08: without bracketed paste Tern pastes like xterm,

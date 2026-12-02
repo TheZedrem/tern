@@ -1,7 +1,7 @@
 ---
 status: approved     # draft | approved | implemented
 phase: 1
-tasks: [T-010, T-011, T-002, T-022, T-055, T-072, T-073, T-117]
+tasks: [T-010, T-011, T-002, T-022, T-055, T-072, T-073, T-117, T-119]
 related: [spec 0005, OQ-003 ✅, OQ-008 ✅, OQ-011 ✅]
 ---
 
@@ -148,7 +148,7 @@ only there.
     - The prompt is a bar in the pane the write came from. It takes no keys, shows the program's name and the size of what it tries to copy, never the text, and ignores clicks for its first 0.5 s. Choices: **Allow once** (this write only; the next one prompts again), **Allow in this panel** (until the pane closes), **Always allow this program** (adds it to `clipboard_programs`), **Always allow all programs** (sets `always`), **Keep forbidden** (drops this write and no further prompts for this pane until it closes). The two lasting choices are written to `config.yaml` and apply to the answering pane at once. A write that arrives while the program's name is still being read replaces the one waiting. While a prompt is open, later writes from that pane are dropped without a second prompt; a config reload that no longer says `ask` closes the prompt without copying.
     - Only the `c` target is honored, never the primary selection; the target's first letter decides, and an empty target counts as `c`; payloads over 100 KiB decoded, invalid base64, or text with nothing left after cleaning are dropped. Decoded text goes through the paste filter's control-character rules (TM-escape-07).
   - **Replies:** only fixed strings and numbers go back to the program; none echoes terminal text (TM-escape-06).
-  - **Paste:** ESC and every other control character but tab, `\n` and `\r` are dropped, then the text is bracketed when the program asked for it (TM-escape-07). Copy drops zero-width and direction-override characters (TM-escape-12).
+  - **Paste:** ESC and every other control character but tab, `\n` and `\r` are dropped, every line break (`\r\n`, `\n` or `\r`) is sent as one `\r`, then the text is bracketed when the program asked for it (TM-escape-07; line breaks amended for T-119, owner, 2026-12-01). Copy drops zero-width and direction-override characters (TM-escape-12).
 
 ## Acceptance criteria
 
