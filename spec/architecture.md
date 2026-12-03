@@ -66,7 +66,7 @@ a corner.
 - **Docker / Compose (phase 5).** An optional plugin follows the active terminal in the
   sidebar and offers container shells, inspection, logs and Compose editing (spec 0019).
 - **Kubernetes (phase 5).** An optional plugin lists the pods of one context and
-  namespace for the active terminal's machine and offers a pod's shell, logs,
+  namespace of this machine's kubeconfig and offers a pod's shell, logs,
   describe and YAML; it changes neither the kubeconfig nor the cluster (spec 0026).
 
 **Considered.** Ideas that aren't committed to a phase yet. They get no
@@ -82,6 +82,10 @@ specs or tasks until they're promoted to one.
   Tern runs no model and holds no API keys. Needs Phase 5. Terminal output
   carries secrets, so only what the user picks per request is handed to
   the harness.
+- **Kubernetes on an SSH pane's host.** The Kubernetes plugin shows this
+  machine's clusters for every pane (spec 0026). Detecting what the
+  active SSH pane's host can reach and showing that instead, as the
+  Docker panel does, is an idea only (owner, 2026-12-03).
 - **S3 and SMB.** Browse and transfer files in S3 buckets and SMB shares
   as plugins that add a target to the file browser (spec 0013). Needs
   Phase 5.

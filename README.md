@@ -62,6 +62,7 @@ earlier Tauri version took 1.07 s to start and was dropped.
 **Plugins**
 
 - The optional [Docker sidebar](https://github.com/TheZedrem/tern-plugins/tree/main/plugins/docker) follows the active terminal and offers container shells, inspection, live logs and Compose file editing on Windows, Linux and SSH hosts.
+- The optional [Kubernetes sidebar](https://github.com/TheZedrem/tern-plugins/tree/main/plugins/kubernetes) lists the pods of a context and namespace from your kubeconfig and opens a pod's shell, logs, describe or YAML in a split. It only reads, and needs [uv](https://docs.astral.sh/uv/) and `kubectl`.
 - Plugins are programs of your own choosing that you enable on the settings screen's Plugins tab, after a warning to install only what you trust
 - **Get new** on that tab lists the plugins of the official registry and of any registry you add by its address and public key, and installs one with a click; every download is checked against its registry's signature before it is unpacked. A plugin's folder can still be dropped into the plugins folder by hand
 - They add sidebar panels, each with one of Tern's icons or a plain SVG of their own, and palette commands; whatever they want typed, run or read in a terminal waits for your Allow on a bar that shows it exactly
