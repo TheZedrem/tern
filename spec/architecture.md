@@ -70,7 +70,7 @@ a corner.
   describe and YAML; it changes neither the kubeconfig nor the cluster ([plugin spec kubernetes](https://github.com/TheZedrem/tern-plugins/blob/main/spec/kubernetes.md)).
 - **Man pages (phase 5).** An optional plugin searches this machine's
   `apropos` (on Windows, WSL's) and opens a page with `man` in a split
-  ([plugin spec man](https://github.com/TheZedrem/tern-plugins/blob/main/spec/man.md), draft).
+  ([plugin spec man](https://github.com/TheZedrem/tern-plugins/blob/main/spec/man.md)).
 
 **Considered.** Ideas that aren't committed to a phase yet. They get no
 specs or tasks until they're promoted to one.

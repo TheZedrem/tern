@@ -12,6 +12,4 @@ standard library only; its tests live in the registry repository and run
 in its `check` job. Tern's own code doesn't change: `README.md` and
 architecture §Roadmap name the plugin. Area: meta.
 
-Waits for the owner to approve plugin spec man and answer OQ-048.
-
 Spec: https://github.com/TheZedrem/tern-plugins/blob/main/spec/man.md
