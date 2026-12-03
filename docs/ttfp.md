@@ -27,6 +27,7 @@ hardware.
 | v0.10.0 | 310.5 ms | 307.9 ms | 348.1 ms | 290.8 ms | 2026-11-18 |
 | v0.11.0 | 300.4 ms | 309.1 ms | 321.3 ms | 286.7 ms | 2026-11-26 |
 | v0.12.0 | 342.2 ms | 311.1 ms | 320.2 ms | 291.0 ms | 2026-12-02 |
+| v0.13.0 | 341.4 ms | 309.2 ms | 316.7 ms | 286.9 ms | 2026-12-03 |
 
 Measured afterwards from the release tags, one after another in the same
 session. On Windows, opening the window takes about 90 % of the time;
