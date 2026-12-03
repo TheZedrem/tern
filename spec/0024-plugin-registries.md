@@ -103,10 +103,13 @@ agreed to that registry.
   malformed, a version listed twice, and a plugin whose ID is listed
   twice (TM-reg-12). Every
   text is shown by spec 0016's untrusted-text rules, capped at 64
-  characters (description: 200).
+  characters (description: 200). The official registry takes
+  `description` and `author` from keys of those names in a plugin's
+  `plugin.yaml`, which Tern itself doesn't read.
 - **Signatures** [load-bearing] (owner, 2026-12-02). Every registry has
   an Ed25519 key pair. A version's `signature` signs the ASCII line
-  `tern-plugin-v1 <id> <version> <sha256>`, so it covers the zip's
+  `tern-plugin-v1 <id> <version> <sha256>` (single spaces, the hash in
+  lowercase hex, no line break at the end), so it covers the zip's
   contents and can't be moved to another plugin or version. Tern checks
   it with the registry's public key before unpacking, and a zip that
   fails is never unpacked. The official registry's public key is

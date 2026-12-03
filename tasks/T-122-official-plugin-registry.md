@@ -39,4 +39,22 @@ every version ever published. Area: meta.
   `https://thezedrem.github.io/tern-plugins/`, the URL built into Tern
   (spec 0024).
 
+**State (2026-12-03):** written in the registry's clone at `plugins/`
+(ignored by Tern's git), not pushed: `tools/registry.py`, the `Publish`
+workflow, the README and the Docker plugin, which is gone from Tern's
+repository. Run end to end in WSL with a throwaway key; the workflow
+itself has never run. Left before this is resolved:
+
+- Owner: create the key pair and commit `registry.pub`, create the
+  `registry-signing` environment with the `REGISTRY_SIGNING_KEY` secret,
+  set Pages to "GitHub Actions", protect `main` (the registry's README,
+  "The signing key").
+- Push, and see the first run publish `index.yaml` and
+  `plugins/docker/1.4.zip`.
+
+Not built, filed as T-128: compiled plugins and signing published
+versions again after a key change. `plugin.yaml` is checked for what the
+registry needs (`api`, `id`, `name`, `version`, `run`), not by all of
+spec 0016's rules; Tern checks the whole manifest when it installs.
+
 Spec: ../spec/0024-plugin-registries.md
