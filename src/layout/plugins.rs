@@ -6,7 +6,7 @@
 
 use super::tree::LeafId;
 use super::{Workspace, show_notice};
-use crate::commands::OpenPluginsFolder;
+use crate::commands::{BrowsePlugins, OpenPluginsFolder, OpenSettings};
 use crate::plugins::{self, Action, Host, HostEvent, PaneInfo};
 use crate::sidebar::plugin::{self as panel_view, PluginPanel, PluginPanelEvent};
 use crate::sidebar::{Panel, PanelId};
@@ -39,6 +39,20 @@ impl Workspace {
     /// frame.
     pub(super) fn plugin_host(&self) -> Option<Entity<Host>> {
         self.plugins.as_ref().map(|plugins| plugins.host.clone())
+    }
+
+    /// Opens the settings screen on the plugin browser (spec 0024, flow 1).
+    pub(super) fn browse_plugins(
+        &mut self,
+        _: &BrowsePlugins,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(&OpenSettings, window, cx);
+        if let Some(settings) = &self.settings {
+            let view = settings.view.clone();
+            view.update(cx, |view, cx| view.browse_plugins(window, cx));
+        }
     }
 
     /// Opens the plugins folder in the OS's file manager, creating it off

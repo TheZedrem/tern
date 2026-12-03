@@ -423,6 +423,11 @@ impl<'de> MapReader<'de> for Attempt<'_> {
                         .map(|entry| (entry.name, entry.value))
                         .collect();
                 }
+                "plugin_registries" => {
+                    if let Some(registries) = map.next_value()? {
+                        config.plugin_registries = registries;
+                    }
+                }
                 unknown => {
                     map.next_value::<IgnoredAny>()?;
                     self.unknown_key(unknown, key.line);
@@ -2423,6 +2428,7 @@ plugins:
                 "socket".into(),
                 Setting::Text("/var/run/docker.sock".into()),
             )]),
+            ..PluginSettings::default()
         }
     }
 
@@ -2610,5 +2616,250 @@ plugins:
         assert!(example.enabled);
         assert!(!example.run.is_empty(), "the example confirms no `run`");
         assert!(!example.rights.is_empty() && !example.events.is_empty());
+    }
+
+    /// A registry's public key as the config writes it.
+    const KEY: &str = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+
+    /// Spec 0024, Model, Registries in the config: `official` is "on |
+    /// off; missing: not asked yet". Nothing is on that the file doesn't
+    /// say, and a key with no value is unset too, without a notice.
+    #[test]
+    fn plugin_registries_official_is_unset_unless_on_or_off() {
+        use crate::config::{PluginRegistries, Switch};
+        let unset = parse("").config.plugin_registries;
+        assert_eq!(unset, PluginRegistries::default());
+        assert_eq!(unset.official, None);
+        assert!(unset.others.is_empty() && !unset.official_on());
+        for (text, official) in [
+            ("plugin_registries:\n", None),
+            ("plugin_registries:\n  others: []\n", None),
+            ("plugin_registries:\n  official: on\n", Some(Switch::On)),
+            ("plugin_registries:\n  official: off\n", Some(Switch::Off)),
+            ("plugin_registries: { official: on }\n", Some(Switch::On)),
+            (
+                "plugin_registries:\n  official: off\n  others: []\n",
+                Some(Switch::Off),
+            ),
+        ] {
+            let Loaded { config, notices } = parse(text);
+            assert!(notices.is_empty(), "{text}: {notices:?}");
+            let registries = config.plugin_registries;
+            assert_eq!(registries.official, official, "{text}");
+            assert_eq!(
+                registries.official_on(),
+                official == Some(Switch::On),
+                "{text}"
+            );
+            assert!(registries.others.is_empty(), "{text}");
+        }
+    }
+
+    /// Spec 0024, Model, Registries in the config: `others` holds each
+    /// added registry's `url` and `key`, and `enabled`, "missing: true".
+    #[test]
+    fn plugin_registries_others_load_with_enabled_true_unless_it_says_false() {
+        use crate::config::{RegistryEntry, Switch};
+        let text = format!(
+            "plugin_registries:\n  \
+               official: on\n  \
+               others:\n    \
+                 - url: https://example.org/tern-plugins\n      \
+                   key: {KEY}\n      \
+                   enabled: false\n    \
+                 - url: https://example.com/reg\n      \
+                   key: {KEY}\n    \
+                 - url: https://example.net\n      \
+                   key: {KEY}\n      \
+                   enabled: true\n"
+        );
+        let Loaded { config, notices } = parse(&text);
+        assert!(notices.is_empty(), "{notices:?}");
+        let entry = |url: &str, enabled| RegistryEntry {
+            url: url.into(),
+            key: KEY.into(),
+            enabled,
+        };
+        assert_eq!(config.plugin_registries.official, Some(Switch::On));
+        assert_eq!(
+            config.plugin_registries.others,
+            [
+                entry("https://example.org/tern-plugins", false),
+                entry("https://example.com/reg", true),
+                entry("https://example.net", true),
+            ]
+        );
+    }
+
+    /// Spec 0024, Model: "An entry in `others` without a valid `key` is
+    /// listed as unusable with the reason and never contacted": it stays
+    /// in the config as written, and is no registry Tern could contact.
+    #[test]
+    fn a_registry_entry_without_a_valid_key_stays_listed_and_is_unusable() {
+        use crate::plugins::registry::Registry;
+        let text = format!(
+            "plugin_registries:\n  \
+               others:\n    \
+                 - url: https://example.org/no-key\n    \
+                 - url: https://example.org/short-key\n      \
+                   key: 3b6a\n    \
+                 - url: http://example.org/no-tls\n      \
+                   key: {KEY}\n    \
+                 - url: https://example.org/good\n      \
+                   key: {KEY}\n"
+        );
+        let Loaded { config, notices } = parse(&text);
+        assert!(notices.is_empty(), "{notices:?}");
+        let others = &config.plugin_registries.others;
+        let urls: Vec<&str> = others.iter().map(|entry| entry.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://example.org/no-key",
+                "https://example.org/short-key",
+                "http://example.org/no-tls",
+                "https://example.org/good"
+            ]
+        );
+        let usable: Vec<bool> = others
+            .iter()
+            .map(|entry| Registry::added(&entry.url, &entry.key).is_ok())
+            .collect();
+        assert_eq!(usable, [false, false, false, true]);
+        assert!(others.iter().all(|entry| entry.enabled));
+    }
+
+    /// Spec 0024, Model and spec 0005: `official` "has no default and no
+    /// `ask` value, as spec 0011's `update_check`". A `plugin_registries`
+    /// Tern can't read as written turns nothing on: it falls back whole,
+    /// so the browser still asks, with a notice naming the key, and the
+    /// rest of the file applies.
+    #[test]
+    fn a_bad_plugin_registries_is_unset_with_a_notice_and_the_rest_applies() {
+        use crate::config::PluginRegistries;
+        let entry = format!("{{ url: https://example.org/reg, key: {KEY} }}");
+        let bad = [
+            "{ official: ask }".to_owned(),
+            "{ official: daily }".to_owned(),
+            "{ official: [on] }".to_owned(),
+            "on".to_owned(),
+            "[official]".to_owned(),
+            "{ others: https://example.org/reg }".to_owned(),
+            format!("{{ official: on, others: [{{ key: {KEY} }}] }}"),
+            format!("{{ official: on, others: [{entry}, text] }}"),
+            format!("{{ official: on, others: {entry} }}"),
+        ];
+        for value in bad {
+            let text =
+                format!("scrollback: 500\nplugin_registries: {value}\ncopy_on_select: true\n");
+            let Loaded { config, notices } = parse(&text);
+            assert_eq!(
+                config.plugin_registries,
+                PluginRegistries::default(),
+                "{value}"
+            );
+            assert_eq!(config.scrollback, 500, "{value}");
+            assert!(config.copy_on_select, "{value}");
+            assert_eq!(notices.len(), 1, "{value}: {notices:?}");
+            assert!(
+                notices[0].contains("plugin_registries"),
+                "{value}: {}",
+                notices[0]
+            );
+        }
+    }
+
+    /// Spec 0024, Model: "`official` has no default ... the template has
+    /// it commented out", since a written value would answer the
+    /// browser's question for the user. Definition of Done: the key has
+    /// its template lines; uncommented, they load as they read, and the
+    /// example registry is one Tern could use.
+    #[test]
+    fn the_template_documents_plugin_registries_as_a_comment_that_loads_when_uncommented() {
+        use crate::config::{PluginRegistries, Switch};
+        use crate::plugins::registry::Registry;
+        assert_eq!(
+            parse(TEMPLATE).config.plugin_registries,
+            PluginRegistries::default()
+        );
+        assert!(
+            !TEMPLATE
+                .lines()
+                .any(|line| line.trim_start().starts_with("plugin_registries")),
+            "plugin_registries is written"
+        );
+        let start = TEMPLATE
+            .lines()
+            .position(|line| line == "# plugin_registries:")
+            .expect("`plugin_registries:` isn't documented");
+        let block: Vec<&str> = TEMPLATE
+            .lines()
+            .skip(start)
+            .take_while(|line| line.starts_with('#'))
+            .map(|line| line.strip_prefix("# ").unwrap_or("").trim_end())
+            .collect();
+        let Loaded { config, notices } = parse(&block.join("\n"));
+        assert!(notices.is_empty(), "{notices:?}");
+        let registries = config.plugin_registries;
+        assert_eq!(registries.official, Some(Switch::On), "{block:?}");
+        assert_eq!(registries.others.len(), 1, "{block:?}");
+        let example = &registries.others[0];
+        assert!(example.enabled);
+        let registry = Registry::added(&example.url, &example.key).expect("a usable example");
+        assert_eq!(registry.base, example.url, "the example is a base URL");
+        let said = block.join("\n");
+        for word in ["official", "others", "url", "key", "enabled", "off"] {
+            assert!(said.contains(word), "`{word}` isn't documented");
+        }
+    }
+
+    /// Spec 0024, Model, Where a plugin came from: `plugins.<id>.registry`
+    /// and `plugins.<id>.key` are read as written; "a plugin copied in by
+    /// hand has no `registry`". The template's example shows both.
+    #[test]
+    fn a_plugins_registry_and_key_load_as_written() {
+        let text = format!(
+            "plugins:\n  \
+               docker:\n    \
+                 enabled: true\n    \
+                 run: [./tern-docker]\n    \
+                 registry: https://example.org/tern-plugins\n    \
+                 key: {KEY}\n  \
+               by-hand:\n    \
+                 enabled: true\n    \
+                 run: [./by-hand]\n"
+        );
+        let Loaded { config, notices } = parse(&text);
+        assert!(notices.is_empty(), "{notices:?}");
+        let docker = &config.plugins["docker"];
+        assert!(docker.enabled);
+        assert_eq!(
+            docker.registry.as_deref(),
+            Some("https://example.org/tern-plugins")
+        );
+        assert_eq!(docker.key.as_deref(), Some(KEY));
+        let by_hand = &config.plugins["by-hand"];
+        assert_eq!((&by_hand.registry, &by_hand.key), (&None, &None));
+        assert_eq!(spec_docker().registry, None);
+
+        let start = TEMPLATE
+            .lines()
+            .position(|line| line == "# plugins:")
+            .expect("`plugins:` isn't documented");
+        let block: Vec<&str> = TEMPLATE
+            .lines()
+            .skip(start)
+            .take_while(|line| line.starts_with('#'))
+            .map(|line| line.strip_prefix("# ").unwrap_or("").trim_end())
+            .collect();
+        let example = parse(&block.join("\n")).config.plugins;
+        let example = example.values().next().expect("one example");
+        let registry = example.registry.as_deref().expect("the example's registry");
+        assert_eq!(
+            crate::plugins::registry::base_url(registry).as_deref(),
+            Ok(registry)
+        );
+        let key = example.key.as_deref().expect("the example's key");
+        assert!(crate::plugins::registry::PublicKey::parse(key).is_ok());
     }
 }

@@ -16,8 +16,6 @@ const LATEST: &str = "https://api.github.com/repos/TheZedrem/tern/releases/lates
 /// The only release pages a notice opens [load-bearing].
 const RELEASE_PAGES: &str = "https://github.com/TheZedrem/tern/releases/";
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Anything bigger isn't the small JSON object GitHub sends.
 const MAX_BODY: u64 = 64 * 1024;
 
@@ -89,23 +87,10 @@ pub fn newer(release: Release, running: Version) -> Option<Release> {
     (release.version > running).then_some(release)
 }
 
-/// Asks GitHub for the latest release, blocking for up to [`TIMEOUT`]. The
-/// request carries no header about the user or the machine beyond
-/// `User-Agent: tern/<version>` [load-bearing]. TLS checks against the OS's
-/// certificates, and `HTTPS_PROXY` is honored.
+/// Asks GitHub for the latest release, blocking for up to the client's
+/// timeout. What the request carries is [`crate::http::agent`]'s.
 fn fetch() -> Result<Release, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .user_agent(concat!("tern/", env!("CARGO_PKG_VERSION")))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .proxy(ureq::Proxy::try_from_env())
-        .build()
-        .into();
-    let mut response = agent
+    let mut response = crate::http::agent(10, Some(crate::http::TIMEOUT))
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .call()

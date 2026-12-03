@@ -62,6 +62,7 @@ pub const FIELDS: &[&str] = &[
     "new_tab",
     "update_check",
     "plugins",
+    "plugin_registries",
     "command_history",
     "snippet_offer",
     "clipboard_write",
@@ -325,6 +326,7 @@ impl SettingsView {
     /// (spec 0009, flow 1), except in the field being typed into.
     pub fn set_config(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>) {
         self.config = config;
+        self.sync_plugin_browser(cx);
         for (field, input) in &self.fields {
             if self.editing != Some(*field) {
                 let value = field_value(*field, &self.config);
@@ -664,7 +666,9 @@ impl Render for SettingsView {
         // The profile form takes the body while it's open.
         let body: Vec<AnyElement> = match self.render_form(cx) {
             Some(form) => vec![form.into_any_element()],
-            None => body,
+            None => self
+                .plugin_browser(searching)
+                .map_or(body, |browser| vec![browser]),
         };
 
         let tabs = div()
@@ -823,6 +827,7 @@ mod tests {
         "theme.custom",
         // Spec 0016's, documented with spec 0005's.
         "plugins",
+        "plugin_registries",
         // Spec 0021's.
         "command_history",
         // Spec 0022's.

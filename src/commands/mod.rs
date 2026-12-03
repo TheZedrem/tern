@@ -51,6 +51,9 @@ actions!(
         /// Opens the plugins folder in the OS's file manager, creating it
         /// first (spec 0016).
         OpenPluginsFolder,
+        /// Opens the plugin browser on the settings screen's Plugins tab
+        /// (spec 0024).
+        BrowsePlugins,
         /// Opens the host picker (spec 0006).
         ConnectToHost,
         /// Opens the host picker to forget what's saved for a host (spec
@@ -255,6 +258,9 @@ pub const COMMANDS: &[AppCommand] = &[
     }),
     command("plugins.openFolder", Some("Open plugins folder"), || {
         Box::new(OpenPluginsFolder)
+    }),
+    command("plugins.browse", Some("Get new plugins"), || {
+        Box::new(BrowsePlugins)
     }),
     command(
         "plugin.allowRequest",
@@ -507,6 +513,24 @@ mod tests {
             .into_iter()
             .flat_map(keymap::defaults_for)
             .filter(|(_, command)| *command == "plugins.openFolder")
+            .map(|(key, _)| key)
+            .collect();
+        assert!(bound.is_empty(), "bound to {bound:?} by default");
+    }
+
+    /// Spec 0024, flow 1: the browser opens with "`plugins.browse` from
+    /// the palette (bindable, no default key)".
+    #[test]
+    fn browsing_plugins_is_in_the_palette_bindable_and_unbound_by_default() {
+        let command = by_id("plugins.browse").expect("no command has the ID `plugins.browse`");
+        let title = command.title.expect("the palette lists it");
+        assert!(!title.trim().is_empty());
+        let action = (command.action)();
+        assert!(action.partial_eq(&BrowsePlugins), "runs {}", action.name());
+        let bound: Vec<String> = [crate::config::NewTab::Ask, crate::config::NewTab::Default]
+            .into_iter()
+            .flat_map(keymap::defaults_for)
+            .filter(|(_, command)| *command == "plugins.browse")
             .map(|(key, _)| key)
             .collect();
         assert!(bound.is_empty(), "bound to {bound:?} by default");

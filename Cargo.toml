@@ -43,6 +43,11 @@ trash = "5.3"
 # The token patterns that keep secrets out of the command history (spec
 # 0021). Already built through alacritty_terminal; owner's OK 2026-11-24.
 regex = "1.13"
+# Plugin downloads (spec 0024): unpacking a registry's zip, deflate only,
+# and its SHA-256 and Ed25519 signature. `ring` is already built as the TLS
+# library under ureq. Owner's OK 2026-12-02 (OQ-044, OQ-045).
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+ring = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 # killpg, to end a plugin's whole process group (spec 0016, OQ-035), and

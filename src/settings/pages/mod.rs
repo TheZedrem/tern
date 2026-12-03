@@ -5,6 +5,8 @@ mod appearance;
 mod general;
 mod import;
 mod keyboard;
+mod plugin_browser;
+mod plugin_origin;
 mod plugins;
 mod profiles;
 mod terminal;

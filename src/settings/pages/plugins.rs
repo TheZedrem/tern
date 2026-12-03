@@ -40,6 +40,9 @@ pub struct PluginFields {
     /// (plugin, key) and its field.
     inputs: Vec<(String, String, Entity<InputState>)>,
     logs: HashSet<String>,
+    /// The plugin browser while it is open (spec 0024), in place of the
+    /// list.
+    pub(super) browser: Option<(Entity<super::plugin_browser::PluginBrowser>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -233,14 +236,32 @@ impl SettingsView {
                     .child(WARNING),
             )
             .child(
-                Button::new("plugins-open-folder")
-                    .label("Open plugins folder")
-                    .small()
-                    .outline()
-                    .w(px(160.))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::commands::OpenPluginsFolder), cx)
-                    }),
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(
+                        Button::new("plugins-get-new")
+                            .debug_selector(|| "plugins-get-new".into())
+                            .label("Get new")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_plugins(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("plugins-open-folder")
+                            .label("Open plugins folder")
+                            .small()
+                            .outline()
+                            .w(px(160.))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(crate::commands::OpenPluginsFolder),
+                                    cx,
+                                )
+                            }),
+                    ),
             );
         let mut rows = vec![Row::new(
             Page::Plugins,
@@ -326,6 +347,7 @@ impl SettingsView {
                     .child(header)
                     .child(div().text_sm().child(format!("Unusable: {why}")))
                     .child(folder)
+                    .child(div().flex().child(self.remove_button(ix, &plugin, cx)))
                     .into_any_element();
             }
             State::Disabled => "Disabled",
@@ -388,6 +410,13 @@ impl SettingsView {
                 ),
             )
             .child(div().text_xs().text_color(muted).child(state))
+            .children(self.plugin_origin(&plugin.id).map(|origin| {
+                div()
+                    .debug_selector(move || format!("plugin-origin-{ix}"))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(origin)
+            }))
             .children(self.plugin_rights(ix, &plugin, &entry, cx));
         if plugin.run_changed {
             let listed = plugin.clone();
@@ -429,7 +458,8 @@ impl SettingsView {
                     .items_center()
                     .gap(px(6.))
                     .when(enabled, |row| row.child(restart))
-                    .child(show_log),
+                    .child(show_log)
+                    .child(self.remove_button(ix, &plugin, cx)),
             );
         if log_open {
             card = card.child(self.plugin_log(ix, &plugin.id, cx));
@@ -966,6 +996,7 @@ mod tests {
             rights: vec![Right::PaneInfo],
             events: vec![Subscription::PaneOpened],
             settings: BTreeMap::from([("socket".to_owned(), Setting::Text("/run/x".into()))]),
+            ..PluginSettings::default()
         };
         let mut config = Config::default();
         config.plugins.insert("docker".into(), before.clone());

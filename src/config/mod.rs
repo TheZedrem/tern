@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 mod edit;
 mod load;
 mod plugins;
+mod registries;
 mod watch;
 
 pub use edit::{save_edit, save_theme_default};
 pub use load::{load, parse};
 pub use plugins::{PluginSettings, Setting};
+pub use registries::{PluginRegistries, RegistryEntry, Switch};
 pub use watch::Watcher;
 
 /// What "Open config file" writes when there is no config yet: every key at
@@ -78,6 +80,8 @@ pub struct Config {
     pub update_check: Option<UpdateCheck>,
     /// What the user granted each plugin, by its ID (spec 0016).
     pub plugins: BTreeMap<String, PluginSettings>,
+    /// The plugin registries Tern may contact (spec 0024).
+    pub plugin_registries: PluginRegistries,
     /// Whether commands local shells run are kept, and where (spec 0021).
     pub command_history: CommandHistory,
     /// Whether a WSL shell without the shell integration is offered it
@@ -401,6 +405,7 @@ impl Default for Config {
             new_tab: NewTab::Ask,
             update_check: None,
             plugins: BTreeMap::new(),
+            plugin_registries: PluginRegistries::default(),
             command_history: CommandHistory::Save,
             snippet_offer: SnippetOffer::Ask,
             clipboard_write: ClipboardWrite::Ask,

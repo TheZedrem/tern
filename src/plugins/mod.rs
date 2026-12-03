@@ -8,17 +8,19 @@
 
 pub mod command;
 mod icon;
+pub mod install;
 mod listing;
 mod manifest;
 pub mod panel;
 mod panels;
 mod process;
 mod protocol;
+pub mod registry;
 mod requests;
 
 pub use icon::PanelIcon;
 pub use listing::ListedPlugin;
-pub use manifest::{FieldKind, Right, Subscription};
+pub use manifest::{API, FieldKind, Right, Subscription};
 pub use panels::ListedPanel;
 pub use protocol::{Action, Id, Outcome, PaneInfo, PanelTarget};
 
@@ -105,6 +107,9 @@ struct Plugin {
     denied: bool,
     /// When its last notice went up.
     notified: Option<Instant>,
+    /// Its folder is being replaced or removed ([`Host::halt`]): it takes
+    /// no events, and the next look at the folders starts it anew.
+    swapping: bool,
 }
 
 struct Running {
@@ -149,7 +154,10 @@ impl Host {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let found = cx.background_spawn(async move { manifest::discover(&root) });
+        let found = cx.background_spawn(async move {
+            install::clear_up(&root);
+            manifest::discover(&root)
+        });
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| this.found(found, cx));
@@ -171,7 +179,9 @@ impl Host {
             let ix = self.plugins.len();
             match before {
                 Some(plugin)
-                    if plugin.folder == found.folder && plugin.manifest == found.manifest =>
+                    if plugin.folder == found.folder
+                        && plugin.manifest == found.manifest
+                        && !plugin.swapping =>
                 {
                     self.plugins.push(plugin);
                     continue;
@@ -182,6 +192,7 @@ impl Host {
                     plugin.running = None;
                     plugin.queue.clear();
                     plugin.stopped = false;
+                    plugin.swapping = false;
                     plugin.fields.clear();
                     plugin.folder = found.folder;
                     plugin.manifest = found.manifest;
@@ -627,6 +638,7 @@ impl Plugin {
             asking: false,
             denied: false,
             notified: None,
+            swapping: false,
         }
     }
 }
@@ -829,6 +841,7 @@ switch ($mode) {
             rights: rights.to_vec(),
             events: events.to_vec(),
             settings: BTreeMap::new(),
+            ..PluginSettings::default()
         }
     }
 

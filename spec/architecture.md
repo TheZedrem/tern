@@ -65,6 +65,9 @@ a corner.
   official registry and given by the user for any other (spec 0024).
 - **Docker / Compose (phase 5).** An optional plugin follows the active terminal in the
   sidebar and offers container shells, inspection, logs and Compose editing (spec 0019).
+- **Kubernetes (phase 5).** An optional plugin lists the pods of one context and
+  namespace for the active terminal's machine and offers a pod's shell, logs,
+  describe and YAML; it changes neither the kubeconfig nor the cluster (spec 0026).
 
 **Considered.** Ideas that aren't committed to a phase yet. They get no
 specs or tasks until they're promoted to one.
@@ -147,12 +150,13 @@ frame needs. Everything else is a module under `src/`:
 - `files/` — the one file browser: its view, tree and every feature on it, the Local target, and the two places it is drawn, the sidebar and the files pane (spec 0013). `browser.rs` holds `Browser`; its features live in `browser/`: `navigate.rs`, `transfers.rs`, `changes.rs` (rename, delete, new folder), `edits.rs`, `menu.rs`, `render.rs`, `filter.rs`, `suggest.rs` (path suggestions), `permissions.rs` (the panel), `drag.rs` (drag out). `permissions.rs` beside `browser.rs` holds what targets report and change of an entry's permissions
 - `sftp/` — the SFTP target: connections, transfers and edit copies (spec 0008)
 - `sidebar/` — the window's sidebar (spec 0018): `mod.rs` holds `Sidebar`, which draws the strip, the header and the shown panel and knows no panel by name; `panel.rs` the `Panel` every panel registers as; `pane.rs` the panel that follows the active pane (Files and Port forwards), `hosts.rs` the SSH hosts panel and `plugin.rs` the view that draws a plugin's panel
-- `plugins/` — the plugin host (spec 0016): `mod.rs` holds `Host`, which finds plugins and hands each its events one at a time; `manifest.rs` reads `plugin.yaml`, `icon.rs` checks a plugin's own panel icon, `protocol.rs` the events and actions, `process.rs` one plugin's process, its pipes and the kill of its tree, `panel.rs` a panel's items and log, `panels.rs` the host's side of panels (which are listed, what the user does in them), `command.rs` a command as the user is shown it before it runs
+- `plugins/` — the plugin host (spec 0016): `mod.rs` holds `Host`, which finds plugins and hands each its events one at a time; `manifest.rs` reads `plugin.yaml`, `icon.rs` checks a plugin's own panel icon, `protocol.rs` the events and actions, `process.rs` one plugin's process, its pipes and the kill of its tree, `panel.rs` a panel's items and log, `panels.rs` the host's side of panels (which are listed, what the user does in them), `command.rs` a command as the user is shown it before it runs; and for registries (spec 0024) `registry.rs` a registry's address, key and index, and `install.rs` the download, its checks, the unpacking and the folder swap
 - `settings/` — the settings screen (spec 0009): `mod.rs` the view and shared rows, one file per tab in `pages/`
 - `config/` (`mod.rs` the types, `load.rs` the lenient reader, `edit.rs` in-place edits, `watch.rs` the watcher), `theme.rs`, `session.rs` — files on disk
 - `secrets.rs` — the OS keychain
 - `history/` — command history (spec 0021): the store per shell kind, the never-stored rules and token patterns, matching, and `history.jsonl`
 - `update.rs` — the opt-in release check (spec 0011)
+- `http.rs` — the one HTTP client, for the release check and plugin registries
 - `timing.rs`, `bench.rs` — TTFP marks and the `--bench-startup` runner
 - `job.rs` — Windows Job objects, which end a plugin's process tree and every port forward when Tern is gone (OQ-035, TM-fwd-13)
 

@@ -13,3 +13,8 @@ adds one, with its URL and public key, or removes one (spec 0024, flows 1 to 3 a
 section and roadmap say what now exists. Area: src.
 
 Spec: ../spec/0024-plugin-registries.md
+
+**Done (2026-12-03):** `src/settings/pages/plugin_browser.rs` with
+`cards.rs` and `registries.rs`, and the `plugins.browse` command. Not yet
+clicked through in the running app against the live registry: that is
+the owner's check before spec 0024 is set to implemented.

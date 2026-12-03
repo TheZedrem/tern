@@ -159,7 +159,9 @@ agreed to that registry.
   that happens to share the folder name: it is listed under its own
   registry with **Replace**, which asks first and names both registries.
   A plugin copied in by hand has no `registry`, so every registry's entry
-  for its ID offers Replace. Without this, a registry the user added
+  for its ID offers Replace. A replaced plugin is disabled until the user
+  enables it again, as a newly installed one is: it may be another
+  program under the same name (TM-reg-06). Without this, a registry the user added
   could push its code into an enabled plugin of the official one.
 - **Naming registries:** only the built-in URL is labelled "Official". A
   registry the user added is labelled by its host and path, taken from
@@ -175,8 +177,8 @@ agreed to that registry.
 
 ### Module surface
 
-- `plugins::registry`: `Registry { base, official }`, `fetch(&Registry) -> Result<Index, String>` (blocking, on a background thread), `Index::offered(os, api)`; `Version` is a type, not a string
-- `plugins::install`: `install(&Registry, id, &Offered, plugins_dir) -> Result<(), String>` and `remove(id, plugins_dir)`, both blocking and off the UI thread. They touch the plugins folder only. The caller stops the plugin first and calls `Host::discover` after
+- `plugins::registry`: `Registry { base, keys, official }`, `Registry::fetch() -> Result<Index, String>` (blocking, on a background thread), `Listed::offered(os, api)`; `Version` is a type, not a string
+- `plugins::install`: `stage(&Registry, id, &Offered, plugins_dir, Target, &Transfer)` (steps 1 to 4), `swap(id, plugins_dir)` (step 5's moves) and `remove(id, plugins_dir)`, all blocking and off the UI thread. They touch the plugins folder only. Between `stage` and `swap` the caller ends the plugin's process with `Host::halt`, and calls `Host::discover` after
 - The browser view owns its list and its in-flight requests. `SettingsView` shows it and holds none of its state (AGENTS.md, hazard 9)
 
 ### Flows

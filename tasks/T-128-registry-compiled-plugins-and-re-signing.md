@@ -1,6 +1,6 @@
 ---
 status: later
-blocked-by: [T-122]
+blocked-by: []
 ---
 # T-128: Registry pipeline: compiled plugins, and signing again after a key change
 

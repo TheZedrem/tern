@@ -62,12 +62,13 @@ earlier Tauri version took 1.07 s to start and was dropped.
 **Plugins**
 
 - The optional [Docker sidebar](https://github.com/TheZedrem/tern-plugins/tree/main/plugins/docker) follows the active terminal and offers container shells, inspection, live logs and Compose file editing on Windows, Linux and SSH hosts.
-- Plugins are programs of your own choosing that you drop into the plugins folder and enable on the settings screen's Plugins tab, after a warning to install only what you trust
+- Plugins are programs of your own choosing that you enable on the settings screen's Plugins tab, after a warning to install only what you trust
+- **Get new** on that tab lists the plugins of the official registry and of any registry you add by its address and public key, and installs one with a click; every download is checked against its registry's signature before it is unpacked. A plugin's folder can still be dropped into the plugins folder by hand
 - They add sidebar panels, each with one of Tern's icons or a plain SVG of their own, and palette commands; whatever they want typed, run or read in a terminal waits for your Allow on a bar that shows it exactly
 
 **Privacy**
 
-- No telemetry and no network traffic at startup. The release check is opt-in.
+- No telemetry and no network traffic at startup. The release check is opt-in, and a plugin registry is contacted only after you turned it on and opened the plugin browser.
 - Secrets go only in the OS keychain, and scrollback never touches the disk.
 
 ## Install
@@ -182,7 +183,7 @@ SSH sessions aren't recorded.
 
 **Toward 1.0** ([roadmap](spec/architecture.md#roadmap))
 
-- **Plugins:** file-browser targets from plugins, an author guide with examples, themes as plugins, and plugin registries you browse in the app
+- **Plugins:** file-browser targets from plugins, an author guide with examples, themes as plugins, and plugin updates that install themselves
 - A theme editor with a live preview
 - Profiles that run a command (a coding agent, say) in the current folder or a folder you pick
 

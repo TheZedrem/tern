@@ -137,8 +137,9 @@ pub struct Found {
     pub manifest: Result<Manifest, String>,
 }
 
-/// Every folder in `root`, by name (flow 1). Reads files: call it off the
-/// UI thread.
+/// Every folder in `root`, by name (flow 1), except those whose name
+/// starts with a dot: they are an install's, not plugins (spec 0024).
+/// Reads files: call it off the UI thread.
 pub fn discover(root: &Path) -> Vec<Found> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -148,10 +149,11 @@ pub fn discover(root: &Path) -> Vec<Found> {
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| {
             let id = entry.file_name().into_string().ok()?;
+            if id.starts_with('.') {
+                return None;
+            }
             let folder = entry.path();
-            let manifest = read(&folder)
-                .and_then(|text| parse(&id, &text))
-                .and_then(|manifest| icon::load(&folder, manifest));
+            let manifest = check(&folder, &id);
             Some(Found {
                 id,
                 folder,
@@ -162,6 +164,14 @@ pub fn discover(root: &Path) -> Vec<Found> {
     found.sort_by(|a, b| a.id.cmp(&b.id));
     reject_shared_names(&mut found);
     found
+}
+
+/// The manifest of the plugin `id` in `folder`, with its icons loaded,
+/// or why the plugin is unusable.
+pub(super) fn check(folder: &Path, id: &str) -> Result<Manifest, String> {
+    read(folder)
+        .and_then(|text| parse(id, &text))
+        .and_then(|manifest| icon::load(folder, manifest))
 }
 
 fn read(folder: &Path) -> Result<String, String> {
@@ -348,7 +358,7 @@ pub fn parse(folder_name: &str, text: &str) -> Result<Manifest, String> {
 const ID_RULE: &str = "1 to 64 of a-z, 0-9, `-` and `_`";
 
 /// IDs end up in command IDs and config keys, so they are plain.
-fn is_id(id: &str) -> bool {
+pub(super) fn is_id(id: &str) -> bool {
     (1..=MAX_ID_CHARS).contains(&id.len())
         && id
             .bytes()
@@ -711,6 +721,28 @@ settings: [{ key: socket, label: Docker socket, type: text }]
         );
     }
 
+    /// Spec 0024, flow 4: "Discovery ignores folders whose name starts
+    /// with `.`": what an install stages, moves away or keeps waiting is
+    /// no plugin, and a staged copy doesn't take the installed plugin's
+    /// name from it.
+    #[test]
+    fn discovery_ignores_folders_whose_name_starts_with_a_dot() {
+        let root = TempDir::new("plugins-discover-dot");
+        folder(&root, "docker", &minimal("docker", "Docker"));
+        folder(&root, ".docker.new", &minimal("docker", "Docker"));
+        folder(&root, ".docker.old", &minimal("docker", "Docker"));
+        folder(&root, ".hidden", &minimal(".hidden", "Hidden"));
+        folder(&root, ".updates", &minimal(".updates", "Updates"));
+        let waiting = ".updates/docker/1.1/plugin.yaml";
+        file(&root, waiting, minimal("docker", "Docker"));
+        file(&root, ".docker.download", "half a zip");
+
+        let found = discover(root.path());
+        let ids: Vec<&str> = found.iter().map(|plugin| plugin.id.as_str()).collect();
+        assert_eq!(ids, ["docker"]);
+        assert!(usable(&found, "docker"));
+    }
+
     /// No plugins folder yet means no plugins, not an error.
     #[test]
     fn a_missing_plugins_folder_holds_no_plugins() {
@@ -1002,20 +1034,6 @@ settings: [{ key: socket, label: Docker socket, type: text }]
         assert_eq!(
             manifest.panels[0].icon,
             Some(PanelIcon::Image(WHALE.as_bytes().into()))
-        );
-    }
-
-    /// The Docker plugin Tern ships uses its own icon: the file in the
-    /// repo passes the check, so an edit to it can't ship a plugin that
-    /// lists as unusable.
-    #[test]
-    fn the_shipped_docker_plugins_icon_is_accepted() {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
-        let shipped = fs::read(plugins.join("docker").join("docker.svg")).expect("docker.svg");
-        let found = discover(&plugins);
-        assert_eq!(
-            panel_icon(&found, "docker"),
-            Ok(Some(PanelIcon::Image(shipped.into())))
         );
     }
 }

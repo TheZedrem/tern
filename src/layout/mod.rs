@@ -678,6 +678,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_config))
             .on_action(cx.listener(Self::open_config_folder))
             .on_action(cx.listener(Self::open_plugins_folder))
+            .on_action(cx.listener(Self::browse_plugins))
             .on_action(cx.listener(Self::allow_plugin_request))
             .on_action(cx.listener(Self::deny_plugin_request))
             .on_action(cx.listener(|this, command: &PluginCommand, window, cx| {

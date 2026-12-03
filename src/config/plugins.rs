@@ -21,6 +21,12 @@ pub struct PluginSettings {
     /// The plugin's own settings, sent with every event. Plain text: no
     /// place for secrets (TM-plug-18).
     pub settings: BTreeMap<String, Setting>,
+    /// The base URL of the registry the plugin was installed from (spec
+    /// 0024). `None`: copied in by hand. Updates come only from there.
+    pub registry: Option<String>,
+    /// The public key its zip was checked with, 64 hex characters. An
+    /// update must check under the same key (spec 0025).
+    pub key: Option<String>,
 }
 
 /// A plugin setting's value: `bool`, `number`, or `text` and `choice`.

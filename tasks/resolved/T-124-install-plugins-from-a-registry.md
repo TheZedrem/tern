@@ -14,3 +14,9 @@ signature are checked with `ring` (OQ-045). An update is not swapped in
 here: it is kept for T-126. Area: src.
 
 Spec: ../spec/0024-plugin-registries.md
+
+**Done (2026-12-03):** `src/plugins/install.rs`, `Host::halt`, discovery
+skipping `.` folders, Remove and the "From …" line on the Plugins tab
+(`src/settings/pages/plugin_origin.rs`). A replaced plugin is disabled
+until enabled again (spec 0024 amended). Windows locking is handled by
+the 2 s retries but wasn't exercised against a running plugin.

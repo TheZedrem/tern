@@ -13,6 +13,7 @@ mod config;
 mod files;
 mod forwards;
 mod history;
+mod http;
 mod import;
 #[cfg(windows)]
 mod job;

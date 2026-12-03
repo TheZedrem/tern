@@ -4,7 +4,9 @@
 
 use super::yaml;
 use crate::commands;
-use crate::config::{self, Config, PluginSettings, Profile, ProfileKind, Setting};
+use crate::config::{
+    self, Config, PluginRegistries, PluginSettings, Profile, ProfileKind, Setting, Switch,
+};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -42,6 +44,8 @@ pub enum Change {
     /// Plugin `id`'s entry under `plugins:` written whole as `entry`
     /// (spec 0016, flows 2 and 8).
     Plugin { id: String, entry: PluginSettings },
+    /// `plugin_registries:` written whole (spec 0024, flows 2 and 6).
+    Registries(PluginRegistries),
     /// The top-level list `key` written as `items`, in flow style like
     /// `[sofka, k9s]`. `reads` is how the loaded config says it.
     List {
@@ -60,6 +64,7 @@ impl Change {
             Change::Bind { command, .. } => format!("keybindings (for {command})"),
             Change::Profile { id, .. } => format!("profiles.{id}"),
             Change::Plugin { id, .. } => format!("plugins.{id}"),
+            Change::Registries(_) => "plugin_registries".to_owned(),
             Change::List { key, .. } => (*key).to_owned(),
         }
     }
@@ -91,6 +96,9 @@ impl Change {
             },
             Change::Plugin { id, entry } => {
                 yaml::upsert(text, &["plugins", id], &plugin_lines(id, entry))
+            }
+            Change::Registries(registries) => {
+                yaml::upsert(text, &["plugin_registries"], &registry_lines(registries))
             }
             Change::List { key, items, .. } => {
                 let items: Vec<String> = items.iter().map(|item| yaml::scalar(item)).collect();
@@ -126,6 +134,7 @@ impl Change {
                 config.profiles.iter().any(|found| found.id == *id) == profile.is_some()
             }
             Change::Plugin { id, entry } => config.plugins.get(id) == Some(entry),
+            Change::Registries(registries) => config.plugin_registries == *registries,
             Change::List { items, reads, .. } => reads(config) == *items,
         }
     }
@@ -175,7 +184,7 @@ fn plugin_lines(id: &str, entry: &PluginSettings) -> Vec<String> {
             format!("{}: {value}", yaml::key_text(key))
         })
         .collect();
-    vec![
+    let mut lines = vec![
         format!("{}:", yaml::key_text(id)),
         format!("  enabled: {}", entry.enabled),
         format!("  run: {}", list(run)),
@@ -185,7 +194,36 @@ fn plugin_lines(id: &str, entry: &PluginSettings) -> Vec<String> {
             true => "  settings: {}".to_owned(),
             false => format!("  settings: {{ {} }}", settings.join(", ")),
         },
-    ]
+    ];
+    // Where Tern installed it from (spec 0024); absent for a plugin
+    // copied in by hand.
+    for (key, value) in [("registry", &entry.registry), ("key", &entry.key)] {
+        if let Some(value) = value {
+            lines.push(format!("  {key}: {}", yaml::scalar(value)));
+        }
+    }
+    lines
+}
+
+/// `plugin_registries:` as YAML lines for [`yaml::upsert`].
+fn registry_lines(registries: &PluginRegistries) -> Vec<String> {
+    let mut lines = vec!["plugin_registries:".to_owned()];
+    match registries.official {
+        Some(Switch::On) => lines.push("  official: on".to_owned()),
+        Some(Switch::Off) => lines.push("  official: off".to_owned()),
+        None => {}
+    }
+    if registries.others.is_empty() {
+        lines.push("  others: []".to_owned());
+    } else {
+        lines.push("  others:".to_owned());
+    }
+    for entry in &registries.others {
+        lines.push(format!("    - url: {}", yaml::scalar(&entry.url)));
+        lines.push(format!("      key: {}", yaml::scalar(&entry.key)));
+        lines.push(format!("      enabled: {}", entry.enabled));
+    }
+    lines
 }
 
 /// A profile as the form edits it: every field as typed (spec 0005, 0006).
@@ -966,6 +1004,7 @@ font:
                 .into_iter()
                 .map(|(key, value)| (key.to_owned(), value))
                 .collect(),
+            ..PluginSettings::default()
         }
     }
 
@@ -1368,5 +1407,191 @@ theme:
         let refused = save(programs(&["sofka", "k9s"])).expect_err("refused");
         assert!(refused.contains("clipboard_programs"), "{refused}");
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(block));
+    }
+
+    /// A registry's public key as the config writes it.
+    const KEY: &str = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+
+    fn registry(url: &str, key: &str, enabled: bool) -> config::RegistryEntry {
+        config::RegistryEntry {
+            url: url.into(),
+            key: key.into(),
+            enabled,
+        }
+    }
+
+    /// `plugin_registries` in `text`, which must load cleanly.
+    fn loaded_registries(text: &str) -> PluginRegistries {
+        let loaded = parse(text);
+        assert!(loaded.notices.is_empty(), "{:?}\n{text}", loaded.notices);
+        loaded.config.plugin_registries
+    }
+
+    /// Spec 0024, flow 2 and AC1: "Enable writes `official: on`", "Not
+    /// now writes `official: off`". On the template, which documents the
+    /// key as a comment, the answer adds its lines and takes none away.
+    #[test]
+    fn answering_the_registry_question_on_the_template_adds_only_its_lines() {
+        for (answer, word) in [(Switch::On, "on"), (Switch::Off, "off")] {
+            let asked = PluginRegistries {
+                official: Some(answer),
+                others: Vec::new(),
+            };
+            let change = Change::Registries(asked.clone());
+            assert_eq!(change.describe(), "plugin_registries");
+            let edited = change.edited(TEMPLATE).unwrap();
+            let (gone, added) = changed(TEMPLATE, &edited);
+            assert!(gone.is_empty(), "{word}: {gone:?}");
+            assert!(
+                added.contains(&format!("  official: {word}")),
+                "{word}: {added:?}"
+            );
+            assert_eq!(loaded_registries(&edited), asked, "{edited}");
+            assert_eq!(
+                parse(&edited).config,
+                Config {
+                    plugin_registries: asked,
+                    ..Config::default()
+                },
+                "{word}: another setting changed"
+            );
+        }
+    }
+
+    /// Spec 0024, flows 2 and 6: every state of the registries the
+    /// browser can write reads back as written, into an empty file, the
+    /// template, and over each other state: the official one on, off or
+    /// not asked about yet, registries added, switched off and removed.
+    #[test]
+    fn plugin_registries_read_back_as_written_whatever_was_there() {
+        let others = vec![
+            registry("https://example.org/tern-plugins", KEY, true),
+            registry("https://example.com:8443/a/b-c", &"1".repeat(64), false),
+            // An entry Tern can't use stays as the user wrote it.
+            registry("example.net/not a url # really", "", true),
+        ];
+        let mut states = Vec::new();
+        for official in [None, Some(Switch::On), Some(Switch::Off)] {
+            for others in [Vec::new(), others[..1].to_vec(), others.clone()] {
+                states.push(PluginRegistries { official, others });
+            }
+        }
+        for state in &states {
+            for before in ["", TEMPLATE, TWO_PROFILES] {
+                let edited = Change::Registries(state.clone()).edited(before).unwrap();
+                assert_eq!(&loaded_registries(&edited), state, "{edited}");
+            }
+            for earlier in &states {
+                let before = Change::Registries(earlier.clone()).edited(TWO_PROFILES);
+                let before = before.unwrap();
+                let edited = Change::Registries(state.clone()).edited(&before).unwrap();
+                assert_eq!(&loaded_registries(&edited), state, "{before}\n{edited}");
+                assert_eq!(
+                    parse(&edited).config.profiles,
+                    parse(TWO_PROFILES).config.profiles
+                );
+                assert!(edited.starts_with("# my hosts\n"), "{edited}");
+                assert!(edited.contains("  size: 13 # pt"), "{edited}");
+            }
+        }
+    }
+
+    /// Spec 0024, flow 6 and spec 0009, in-place edits: switching a
+    /// registry off in a hand-written block rewrites that block and keeps
+    /// every line around it.
+    #[test]
+    fn switching_a_registry_off_keeps_the_rest_of_the_file() {
+        let before = format!(
+            "# my setup\n\
+             scrollback: 500\n\
+             plugin_registries:\n  \
+               official: on\n  \
+               others:\n    \
+                 - url: https://example.org/tern-plugins\n      \
+                   key: {KEY}\n\
+             font:\n  \
+               size: 13 # pt\n"
+        );
+        let mut registries = loaded_registries(&before);
+        assert!(registries.others[0].enabled, "missing: true");
+        registries.others[0].enabled = false;
+        registries.official = Some(Switch::Off);
+        let edited = Change::Registries(registries.clone())
+            .edited(&before)
+            .unwrap();
+        assert_eq!(loaded_registries(&edited), registries, "{edited}");
+        assert!(
+            edited.starts_with("# my setup\nscrollback: 500\n"),
+            "{edited}"
+        );
+        assert!(edited.ends_with("font:\n  size: 13 # pt\n"), "{edited}");
+        assert_eq!(edited.matches("plugin_registries").count(), 1, "{edited}");
+
+        // Removing the registry leaves the official one's answer.
+        registries.others.clear();
+        let edited = Change::Registries(registries.clone())
+            .edited(&edited)
+            .unwrap();
+        assert_eq!(loaded_registries(&edited), registries, "{edited}");
+        assert!(!edited.contains("example.org"), "{edited}");
+        assert!(edited.ends_with("font:\n  size: 13 # pt\n"), "{edited}");
+    }
+
+    /// Spec 0024, Model, Where a plugin came from, and AC2: "installing
+    /// writes `plugins.<id>.registry: <base URL>` and `plugins.<id>.key`".
+    /// Both read back as written beside everything else of the entry,
+    /// also a key YAML could take for a number.
+    #[test]
+    fn a_plugins_registry_and_key_read_back_as_written() {
+        let digits = "1".repeat(64);
+        let exponent = format!("1e{}", "5".repeat(62));
+        for key in [KEY, digits.as_str(), exponent.as_str()] {
+            let entry = PluginSettings {
+                registry: Some("https://example.org/tern-plugins".into()),
+                key: Some(key.into()),
+                ..plugin_entry()
+            };
+            for before in ["", TEMPLATE, TWO_PROFILES] {
+                let edited = plugin("docker", entry.clone()).edited(before).unwrap();
+                assert_eq!(
+                    loaded_plugin(&edited, "docker"),
+                    Some(entry.clone()),
+                    "{edited}"
+                );
+            }
+        }
+        // A fresh install: disabled, nothing granted, and where it came
+        // from.
+        let installed = PluginSettings {
+            registry: Some("https://thezedrem.github.io/tern-plugins".into()),
+            key: Some(KEY.into()),
+            ..PluginSettings::default()
+        };
+        let edited = plugin("docker", installed.clone()).edited("").unwrap();
+        assert_eq!(loaded_plugin(&edited, "docker"), Some(installed));
+    }
+
+    /// Spec 0024, Model: "A plugin copied in by hand has no `registry`".
+    /// An entry is written whole, so one without a registry writes
+    /// neither line, also over an entry that had both.
+    #[test]
+    fn a_plugin_without_a_registry_writes_neither_line() {
+        let by_hand = plugin_entry();
+        assert_eq!((&by_hand.registry, &by_hand.key), (&None, &None));
+        let edited = plugin("docker", by_hand.clone()).edited("").unwrap();
+        assert!(!edited.contains("registry"), "{edited}");
+        assert!(!edited.contains("key:"), "{edited}");
+
+        let from_registry = PluginSettings {
+            registry: Some("https://example.org/tern-plugins".into()),
+            key: Some(KEY.into()),
+            ..plugin_entry()
+        };
+        let before = plugin("docker", from_registry).edited("").unwrap();
+        assert!(before.contains("registry: "), "{before}");
+        let edited = plugin("docker", by_hand.clone()).edited(&before).unwrap();
+        assert_eq!(loaded_plugin(&edited, "docker"), Some(by_hand));
+        assert!(!edited.contains("example.org"), "{edited}");
+        assert!(!edited.contains(KEY), "{edited}");
     }
 }

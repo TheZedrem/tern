@@ -2,4 +2,4 @@ target/
 .DS_Store
 *.log
 graft/
-plugins/
+/plugins/

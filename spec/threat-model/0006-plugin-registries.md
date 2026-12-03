@@ -127,7 +127,7 @@ Every boundary of the sketch appears: TB1 in -01, -03, -04, -05, -06,
 
 ## 4. Mitigation tasks
 
-- [ ] T-122: the official registry's pipeline (TM-reg-17), and signing
+- [x] T-122: the official registry's pipeline (TM-reg-17), and signing
   each version with the registry's key (TM-reg-04, -19)
 - [ ] T-123: URLs, keys and indexes (TM-reg-02's and -14's URL rules,
   -03, -08's index limits, -12's index rules, -13's request, -20's key

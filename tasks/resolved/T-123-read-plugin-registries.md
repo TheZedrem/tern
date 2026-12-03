@@ -12,3 +12,7 @@ picking each plugin's offered version for this OS and API. No UI yet
 beyond what the settings rule asks for. Area: src.
 
 Spec: ../spec/0024-plugin-registries.md
+
+**Done (2026-12-03):** `src/config/registries.rs`, `src/plugins/registry.rs`
+and `src/http.rs`, the client now shared with the release check. Tested
+against spec 0024 by a separate agent; no request is made in tests.

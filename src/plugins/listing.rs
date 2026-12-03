@@ -4,8 +4,9 @@
 
 use super::manifest::{Field, Right, Subscription};
 use super::{Host, HostEvent, State};
-use gpui::Context;
+use gpui::{Context, Task};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// A found plugin, as the Plugins tab lists it. Every text is the
 /// manifest's, cleaned by the title rules (TM-plug-01).
@@ -94,6 +95,36 @@ impl Host {
         cx.emit(HostEvent::Restarted(id.to_owned()));
         cx.emit(HostEvent::PanelsChanged);
         cx.notify();
+    }
+
+    /// Ends `id`'s process so that its folder can be replaced or removed
+    /// (spec 0024, flow 4): its stdin closes, and what still runs after
+    /// the grace is killed. The task ends when no process is left. Until
+    /// the next [`Host::discover`], which starts the plugin anew, its
+    /// events are dropped, so nothing starts it from a folder in motion.
+    pub fn halt(&mut self, id: &str, cx: &mut Context<Self>) -> Task<()> {
+        let Some(ix) = self.index(id) else {
+            return Task::ready(());
+        };
+        let plugin = &mut self.plugins[ix];
+        plugin.queue.clear();
+        plugin.stopped = true;
+        plugin.swapping = true;
+        let running = plugin.running.take();
+        cx.emit(HostEvent::PanelsChanged);
+        cx.notify();
+        let Some(mut running) = running else {
+            return Task::ready(());
+        };
+        running.process.close();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_, _| {
+            let deadline = Instant::now() + super::STOP_GRACE;
+            while Instant::now() < deadline && !running.process.exited() {
+                executor.timer(Duration::from_millis(20)).await;
+            }
+            // Dropping the process kills what is left of it.
+        })
     }
 
     /// A `set_settings`: its fields are drawn under the manifest's. One

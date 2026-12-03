@@ -100,3 +100,16 @@ theme:
 #     rights: [pane_info, open_tab, edit_file] # also available: terminal_write, terminal_read
 #     events: [pane_opened, pane_closed]  # of start, pane_opened, pane_closed
 #     settings: { socket: /var/run/docker.sock } # plain text: no place for secrets
+#     registry: https://example.org/tern-plugins # where Tern installed it from, and the
+#     key: 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29 # key it was checked with
+
+# Plugin registries: sites Tern downloads plugins from when you click Get new
+# on the settings screen's Plugins tab. Tern contacts one only when you open
+# that page, which sends it your IP address and Tern's version. The official
+# registry is on GitHub; until you choose, that page asks you once.
+# plugin_registries:
+#   official: on        # on | off
+#   others:
+#     - url: https://example.org/tern-plugins
+#       key: 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29 # its public key
+#       enabled: true   # false: never contacted, its plugins stay installed
