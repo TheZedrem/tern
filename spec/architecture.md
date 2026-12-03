@@ -22,7 +22,7 @@ local, single-user app: no accounts, no backend, no telemetry.
 | 3 — Command history | Detect the commands the user runs and suggest past ones inline as they type, like Windows Terminal and Warp; local shells only, through the opt-in snippets | 0021, 0022 |
 | 4 — Theming | Edit themes in the app with a live preview, saved as `themes/*.yaml` files (spec 0005) | — |
 | 5 — Plugins | A plugin system: runtime, API and per-plugin permissions; an extensible app sidebar with the SSH hosts as its first built-in panel and plugins adding their own; themes installable as plugins | 0016, 0018 |
-| 6 — Plugin store | Plugin registries the user configures; browse, install and update plugins in the app, with an opt-in update check like spec 0011's | — |
+| 6 — Plugin store | Plugin registries the user configures; browse, install and update plugins in the app, with automatic updates the user can turn off | 0024, 0025 |
 | 7 — Port forwarding | Local, remote and dynamic SSH forwards created in an SSH pane's sidebar, each its own system `ssh -N` with `-L`/`-R`/`-D`, kept until deleted or Tern quits (deferred in spec 0006) | 0017 |
 | 8 — Command profiles | Custom profiles that run a command (e.g. a coding agent like `claude` or `codex`) instead of the shell, launched in the focused pane's cwd; from an SSH pane there's no local cwd, so a folder picker asks for one. Any profile can also be set to ask for its working directory on launch | — |
 
@@ -32,7 +32,7 @@ Only phases that have started get specs and tasks; later phases stay one
 row here. Phase 2 started before Phase 1 finished (owner's call,
 2026-11-04), so its tasks wait for the Phase 1 tasks they build on.
 Phase 7 started ahead of Phases 3–6 (owner's call, 2026-11-11); it builds
-only on Phase 2. Phase 3 started 2026-11-24.
+only on Phase 2. Phase 3 started 2026-11-24. Phase 6 started 2026-12-02 (owner's call), ahead of Phase 4.
 
 **Constraints for the plugin phases.** Their specs must settle these;
 until then they're recorded here so earlier work doesn't paint them into
@@ -55,9 +55,14 @@ a corner.
   hearing about the user's panes) is declared by the plugin and granted
   by the user, and every write to or read from a terminal is confirmed
   each time. Phase 5 gets its own STRIDE threat model.
-- **The store only goes online when the user asks.** Browsing and
-  installing are user-started; update checks are opt-in. Downloads are
-  verified against a hash in the registry index.
+- **The store only goes online for a registry the user turned on.**
+  Browsing and installing are user-started. Turning a registry on also
+  agrees to a daily check for updates of the plugins installed from it,
+  which `plugin_updates: manual` ends (owner, 2026-12-02; spec 0025).
+  Downloads are
+  verified against a hash in the registry index, and against the
+  registry's signature: its public key is built into Tern for the
+  official registry and given by the user for any other (spec 0024).
 - **Docker / Compose (phase 5).** An optional plugin follows the active terminal in the
   sidebar and offers container shells, inspection, logs and Compose editing (spec 0019).
 
@@ -123,6 +128,7 @@ machine a Tauri + WebKitGTK version measured ~1.07 s to first prompt
 | Askpass channel (Phase 2) | `interprocess` local socket (Unix socket or named pipe) with a per-connection token from `getrandom` | No TCP port, one API on both platforms |
 | Local trash (Phase 2) | `trash` 5: the freedesktop trash on Linux, the Recycle Bin on Windows, on the files thread (spec 0013) | Undoable local deletes without our own trash code; owner's OK (2026-11-16) |
 | Update check | `ureq` 3 with `rustls` and the OS certificate store (`platform-verifier`), blocking, on its own thread (spec 0011) | Small, pure Rust, no async runtime; honors `HTTPS_PROXY` (OQ-022) |
+| Plugin downloads (Phase 6) | `zip` with only its `deflate` feature unpacks a plugin's zip (spec 0024) | Owner's OK (2026-12-02, OQ-044). The registry format is zip, which every OS opens by hand too. `ring`, already built in as the TLS library under `ureq`, checks a download's SHA-256 and Ed25519 signature as a direct dependency (OQ-045) |
 | Package manager | cargo | |
 | Linux packages | `.deb` (Debian, Ubuntu), `.rpm` (Fedora, openSUSE) and AppImage, all from one release binary built on `ubuntu-24.04` (glibc 2.39) | Owner's choice (2026-11-05): native packages for the two big families, AppImage for every other distro. No Flatpak for now: its sandbox changes how shells and `ssh` are spawned (OQ-020) |
 | Windows packages | A per-user MSI from one hand-written `packaging/windows/tern.wxs`, built with WiX Toolset v7 (`wix` .NET tool, pinned) on `windows-2025`; `tern.exe` links the C runtime statically | No admin rights or VC++ redistributable needed (spec 0012). WiX v3, which `cargo-wix` targets, is end-of-life; v7's EULA is accepted (OQ-024) |
@@ -225,6 +231,7 @@ All local, all plain files the user can read — nothing leaves the machine.
 | User themes | `<config_dir>/tern/themes/*.yaml` | Color schemes | Same |
 | Session state | `<data_local_dir>/tern/session.json` | Window size, tab/split layout, each pane's profile, cwd and title; a files pane's target and folder (spec 0013); the sidebar's open flag, width and shown panel (spec 0018) | Overwritten on every save; never scrollback |
 | Update check | `<data_local_dir>/tern/update.json` | Time of the last check | Overwritten on each check (spec 0011) |
+| Plugins | `<data_local_dir>/tern/plugins/<id>/`, `.updates/<id>/<version>/`, `<data_local_dir>/tern/plugin-updates.json` | Installed plugins, downloaded updates waiting for a restart, and the time of the last check for updates | Until the user removes the plugin; a waiting update until it is applied (specs 0016, 0024, 0025) |
 | SFTP edit copies | `<data_local_dir>/tern/edit/<run>/…`, `<run>.lock` | Remote files the user opened for editing (`0600`), and each running Tern's lock | Until their SFTP session ends; a crashed run's after the next launch's first frame (spec 0008) |
 | Command history | `<data_local_dir>/tern/history.jsonl` | Commands local shells ran, by shell kind, minus what spec 0021's never-stored rules and token patterns catch; `0600` on Linux | Until the user clears it or sets `command_history` to `memory` or `off` (spec 0021) |
 | Secrets (Phase 2) | OS keychain | SSH passwords / key passphrases the user chose to remember | Until the user forgets or replaces it (spec 0006) |
@@ -262,7 +269,9 @@ disk — it can contain secrets the user typed or printed.
    anything else over the network before the first prompt; deferred work
    waits until after the first frame. The only outbound traffic is what the
    user explicitly starts (SSH, SFTP), plus the daily update check the
-   user agrees to once (spec 0011). A plugin the user enabled is the
+   user agrees to once (spec 0011), plus the daily check of each plugin
+   registry the user turned on, after the first frame, for updates of
+   the plugins installed from it (spec 0025). A plugin the user enabled is the
    user's own program and may use the network after the first frame;
    Tern itself sends nothing for it and warns before it is enabled
    (spec 0016, OQ-031).
