@@ -758,7 +758,7 @@ pub(super) mod tests {
     }
 
     /// Spec 0016, Command buttons, "One confirmation, where the plugin
-    /// chooses" [load-bearing]; spec 0019, AC8; T-113. An `edit_file`
+    /// chooses" [load-bearing]; plugin spec docker, AC8; T-113. An `edit_file`
     /// button with `confirm_on_click: true` is carried out on its click
     /// "at once, with no bar"; with it false "the click raises the Allow
     /// bar on the source pane" and nothing is edited before Allow. Either
@@ -848,7 +848,7 @@ pub(super) mod tests {
         );
     }
 
-    /// The same for `open_split` (spec 0019, AC8: Follow logs and Inspect
+    /// The same for `open_split` (plugin spec docker, AC8: Follow logs and Inspect
     /// full JSON; spec 0020, AC2 and AC6): with `confirm_on_click: true`
     /// one click opens one split with no bar; with it false the click
     /// raises one bar on the source pane and the split opens on Allow.
@@ -900,7 +900,7 @@ pub(super) mod tests {
     }
 
     /// Command buttons: a button "needs the same right as the action";
-    /// spec 0019, AC8: "with the `open_tab` or `edit_file` right taken
+    /// plugin spec docker, AC8: "with the `open_tab` or `edit_file` right taken
     /// away … nothing opens"; spec 0020, AC5. Wherever the button would
     /// be confirmed, a click does nothing, and the log names the right.
     #[gpui::test]

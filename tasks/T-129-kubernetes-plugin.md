@@ -14,7 +14,7 @@ its requirements inline; its tests live in the registry repository
 and run in its `check` job. Tern's own code doesn't change: `README.md`
 and architecture §Roadmap name the plugin. Area: meta.
 
-Spec: ../spec/0026-kubernetes-plugin.md
+Spec: https://github.com/TheZedrem/tern-plugins/blob/main/spec/kubernetes.md
 
 **Published (2026-12-03):** `plugins/kubernetes/` (version 1.0),
 `tests/test_kubernetes.py` and the test step of the `check` job are on

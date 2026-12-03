@@ -6,4 +6,4 @@ blocked-by: []
 
 Open a shell in the selected container on its original engine. Use the existing command confirmation model and report a missing shell.
 
-Spec: ../../spec/0019-docker-actions.md
+Spec: https://github.com/TheZedrem/tern-plugins/blob/main/spec/docker.md

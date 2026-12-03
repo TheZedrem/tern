@@ -2,7 +2,7 @@
 status: implemented
 phase: 5
 tasks: [T-104]
-related: [spec 0016, spec 0019]
+related: [spec 0016, plugin spec docker]
 ---
 
 # Confirm a Docker shell from its preview
@@ -15,9 +15,9 @@ The click on that preview should authorize one shell split.
 
 ## Scope
 
-This amendment covers the Shell command preview in spec 0019. The first Shell
+This amendment covers the Shell command preview in [plugin spec docker](https://github.com/TheZedrem/tern-plugins/blob/main/spec/docker.md). The first Shell
 button in the container summary opens that preview so the user can choose the
-executable. The other Docker actions followed later (spec 0019,
+executable. The other Docker actions followed later (plugin spec docker,
 criterion 8), and `edit_file` buttons can confirm the same way.
 
 ## Design

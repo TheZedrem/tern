@@ -24,8 +24,8 @@ in full; a plugin can never choose neither. Then the Docker plugin
 picks one per action (Follow logs, Inspect full JSON, Edit Compose), so
 none of them confirms twice.
 
-Specs 0016 and 0019 ask for both steps today ("Selecting an action
+Spec 0016 and plugin spec docker ask for both steps today ("Selecting an action
 shows its command before confirmation"), so this needs an amendment to
 them before the fix, with the `write-spec` skill, and a look at threat
 model 0005 (TM-plug-03, -23) — src, plugins/docker, meta.
-Spec: ../spec/0019-docker-actions.md
+Spec: https://github.com/TheZedrem/tern-plugins/blob/main/spec/docker.md

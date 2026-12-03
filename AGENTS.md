@@ -152,7 +152,10 @@ One task per loop, and only when the owner asked for implementation
 ## Specs
 
 One spec per feature at `spec/NNNN-<name>.md`, written with the `write-spec`
-skill, which owns the template. The frontmatter is what you act on:
+skill, which owns the template. A plugin of the official registry is the
+exception: its spec is `spec/<plugin-id>.md` in `TheZedrem/tern-plugins`
+(cloned at `plugins/`, ignored by this repo), same template, while its
+task stays in `tasks/` here. The frontmatter is what you act on:
 
 - **`status`:** `draft` (being written, don't implement), `approved` (the
   owner signed off, buildable), `implemented` (all of its tasks are resolved).

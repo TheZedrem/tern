@@ -6,4 +6,4 @@ blocked-by: []
 
 Offer the project’s reported source paths in order and edit the selected file on its owning host through the existing Local or SFTP editor flow.
 
-Spec: ../../spec/0019-docker-actions.md
+Spec: https://github.com/TheZedrem/tern-plugins/blob/main/spec/docker.md

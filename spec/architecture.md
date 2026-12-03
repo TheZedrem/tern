@@ -64,10 +64,13 @@ a corner.
   registry's signature: its public key is built into Tern for the
   official registry and given by the user for any other (spec 0024).
 - **Docker / Compose (phase 5).** An optional plugin follows the active terminal in the
-  sidebar and offers container shells, inspection, logs and Compose editing (spec 0019).
+  sidebar and offers container shells, inspection, logs and Compose editing ([plugin spec docker](https://github.com/TheZedrem/tern-plugins/blob/main/spec/docker.md)).
 - **Kubernetes (phase 5).** An optional plugin lists the pods of one context and
   namespace of this machine's kubeconfig and offers a pod's shell, logs,
-  describe and YAML; it changes neither the kubeconfig nor the cluster (spec 0026).
+  describe and YAML; it changes neither the kubeconfig nor the cluster ([plugin spec kubernetes](https://github.com/TheZedrem/tern-plugins/blob/main/spec/kubernetes.md)).
+- **Man pages (phase 5).** An optional plugin searches this machine's
+  `apropos` (on Windows, WSL's) and opens a page with `man` in a split
+  ([plugin spec man](https://github.com/TheZedrem/tern-plugins/blob/main/spec/man.md), draft).
 
 **Considered.** Ideas that aren't committed to a phase yet. They get no
 specs or tasks until they're promoted to one.
@@ -83,7 +86,7 @@ specs or tasks until they're promoted to one.
   carries secrets, so only what the user picks per request is handed to
   the harness.
 - **Kubernetes on an SSH pane's host.** The Kubernetes plugin shows this
-  machine's clusters for every pane (spec 0026). Detecting what the
+  machine's clusters for every pane (plugin spec kubernetes). Detecting what the
   active SSH pane's host can reach and showing that instead, as the
   Docker panel does, is an idea only (owner, 2026-12-03).
 - **S3 and SMB.** Browse and transfer files in S3 buckets and SMB shares

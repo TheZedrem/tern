@@ -23,7 +23,16 @@ code that will follow.
 ## File
 
 `spec/NNNN-<kebab-name>.md`: the next free four-digit number (`ls spec/`;
-never reuse one). Copy [`template.md`](template.md) and fill every section.
+never reuse one: 0019, 0026 and 0027 moved to `tern-plugins` and stay
+retired). Copy [`template.md`](template.md) and fill every section.
+
+A plugin of the official registry gets its spec in the `tern-plugins`
+repository (cloned at `plugins/`) as `spec/<plugin-id>.md`, not here. Use
+the same template; `spec NNNN` in it means Tern's spec, a sibling plugin
+spec is linked as `<id>.md`, and Tern files link to it by its GitHub URL
+(`https://github.com/TheZedrem/tern-plugins/blob/main/spec/<id>.md`).
+Its task still goes in Tern's `tasks/`. Never put it under
+`plugins/<id>/`: that folder is what gets zipped and published.
 Delete a subsection only when it genuinely has nothing to say (e.g. no IPC).
 
 ## Writing it
