@@ -89,7 +89,12 @@ impl Workspace {
     /// reads the folders off the UI thread.
     pub(super) fn start_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let granted = self.config.plugins.clone();
-        let host = cx.new(|cx| Host::new(plugins::root(), granted, cx));
+        let sources = plugins::registry::sources(&self.config.plugin_registries);
+        let host = cx.new(|cx| {
+            let mut host = Host::new(plugins::root(), granted, cx);
+            host.set_registries(sources);
+            host
+        });
         cx.subscribe_in(&host, window, |this, _, event, window, cx| match event {
             HostEvent::Notice(notice) => show_notice(notice.clone(), window, cx),
             HostEvent::PanelsChanged => this.sync_plugin_panels(window, cx),
@@ -111,9 +116,11 @@ impl Workspace {
     pub(super) fn plugins_reloaded(&mut self, cx: &mut Context<Self>) {
         if let Some(plugins) = &self.plugins {
             let granted = self.config.plugins.clone();
-            plugins
-                .host
-                .update(cx, |host, cx| host.set_granted(granted, cx));
+            let sources = plugins::registry::sources(&self.config.plugin_registries);
+            plugins.host.update(cx, |host, cx| {
+                host.set_registries(sources);
+                host.set_granted(granted, cx);
+            });
         }
     }
 

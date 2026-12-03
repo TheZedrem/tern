@@ -17,6 +17,7 @@ mod process;
 mod protocol;
 pub mod registry;
 mod requests;
+pub mod updates;
 
 pub use icon::PanelIcon;
 pub use listing::ListedPlugin;
@@ -30,7 +31,7 @@ use gpui::{AppContext, Context, EventEmitter};
 use manifest::{Found, Manifest};
 use process::{Message, Process};
 use protocol::{Event, Pane};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -82,6 +83,22 @@ pub struct Host {
     /// `plugins:` of the config: what the user enabled and ticked.
     granted: BTreeMap<String, PluginSettings>,
     plugins: Vec<Plugin>,
+    /// The base URLs of the registries that are on: a plugin from any
+    /// other gets no update (spec 0025).
+    sources: Vec<String>,
+    /// The folders were looked at once: Tern's start, where every waiting
+    /// update is applied, is over.
+    looked: bool,
+    /// Each plugin's downloaded update, by ID.
+    waiting: BTreeMap<String, registry::Version>,
+}
+
+/// What one look at the folders did and found.
+struct Look {
+    found: Vec<Found>,
+    applied: Vec<(String, registry::Version)>,
+    failed: Vec<(String, String)>,
+    waiting: BTreeMap<String, registry::Version>,
 }
 
 struct Plugin {
@@ -144,25 +161,126 @@ impl Host {
             root,
             granted,
             plugins: Vec::new(),
+            sources: Vec::new(),
+            looked: false,
+            waiting: BTreeMap::new(),
         }
+    }
+
+    /// The base URLs of the registries that are on, from the config.
+    pub fn set_registries(&mut self, sources: Vec<String>) {
+        self.sources = sources;
     }
 
     /// Reads the plugin folders off the UI thread (flow 1), at launch and
     /// whenever the Plugins tab looks again. An enabled plugin that is new
     /// or changed and hears `start` gets it, which starts it.
+    ///
+    /// Before it lists, it applies waiting updates where no process can be
+    /// in their way (spec 0025, flow 1): every one at Tern's start, which
+    /// is before any plugin got an event, and later only those of plugins
+    /// that are disabled and not running. Updates no longer wanted are
+    /// deleted first.
     pub fn discover(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let found = cx.background_spawn(async move {
+        let wanted: HashSet<String> = self
+            .granted
+            .iter()
+            .filter(|(_, granted)| {
+                granted
+                    .registry
+                    .as_ref()
+                    .is_some_and(|base| self.sources.contains(base))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let idle: Option<HashSet<String>> = self.looked.then(|| {
+            (0..self.plugins.len())
+                .filter(|ix| !self.enabled(*ix) && self.plugins[*ix].running.is_none())
+                .map(|ix| self.plugins[ix].id.clone())
+                .collect()
+        });
+        self.looked = true;
+        let look = cx.background_spawn(async move {
             install::clear_up(&root);
-            manifest::discover(&root)
+            let mut look = Look {
+                found: Vec::new(),
+                applied: Vec::new(),
+                failed: Vec::new(),
+                waiting: BTreeMap::new(),
+            };
+            for update in updates::prune(&root, |id| wanted.contains(id)) {
+                if idle.as_ref().is_some_and(|idle| !idle.contains(&update.id)) {
+                    look.waiting.insert(update.id, update.version);
+                    continue;
+                }
+                match updates::apply(&update.id, &root) {
+                    Ok(Some(version)) => look.applied.push((update.id, version)),
+                    Ok(None) => {}
+                    Err(reason) => {
+                        look.failed.push((update.id.clone(), reason));
+                        look.waiting.insert(update.id, update.version);
+                    }
+                }
+            }
+            look.found = manifest::discover(&root);
+            look
         });
         cx.spawn(async move |this, cx| {
-            let found = found.await;
-            let _ = this.update(cx, |this, cx| this.found(found, cx));
+            let look = look.await;
+            let _ = this.update(cx, |this, cx| {
+                this.waiting = look.waiting;
+                this.found(look.found, cx);
+                this.updated(look.applied, look.failed, cx);
+            });
         })
         .detach();
+    }
+
+    /// One notice that names the updates a look applied, and which of
+    /// them wait for their new command line to be confirmed (spec 0025).
+    pub(super) fn updated(
+        &mut self,
+        applied: Vec<(String, registry::Version)>,
+        failed: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = |this: &Self, id: &str| {
+            this.index(id)
+                .and_then(|ix| this.plugins[ix].manifest.as_ref().ok())
+                .map_or_else(|| id.to_owned(), |manifest| manifest.name.clone())
+        };
+        for (id, reason) in failed {
+            let notice = format!("The update of {} wasn't applied: {reason}", name(self, &id));
+            cx.emit(HostEvent::Notice(notice));
+        }
+        if applied.is_empty() {
+            return;
+        }
+        let names: Vec<String> = applied
+            .iter()
+            .map(|(id, version)| format!("{} {version}", name(self, id)))
+            .collect();
+        let mut notice = format!("Updated: {}", names.join(", "));
+        let confirm: Vec<String> = applied
+            .iter()
+            .filter(|(id, _)| {
+                let ix = self.index(id);
+                let manifest = ix.and_then(|ix| self.plugins[ix].manifest.as_ref().ok());
+                let granted = self.granted.get(id);
+                matches!((manifest, granted), (Some(manifest), Some(granted)) if granted.enabled && granted.run != manifest.run)
+            })
+            .map(|(id, _)| name(self, id))
+            .collect();
+        if !confirm.is_empty() {
+            notice.push_str(&format!(
+                "\nNew command line to confirm on the Plugins tab: {}",
+                confirm.join(", ")
+            ));
+        }
+        cx.emit(HostEvent::Notice(notice));
     }
 
     /// Takes what a look at the folders found (flow 1, Looking again). A
@@ -227,6 +345,11 @@ impl Host {
             };
             let changed = settings(&old) != settings(&self.granted);
             match (was, self.enabled(ix)) {
+                // A waiting update goes in at once (spec 0025, §Model).
+                (true, false) if self.waiting.contains_key(id) => {
+                    let id = id.clone();
+                    self.apply_waiting(&id, cx);
+                }
                 (true, false) => self.stop(ix, cx),
                 (false, true) => {
                     self.plugins[ix].stopped = false;
@@ -941,6 +1064,34 @@ switch ($mode) {
             self.dir.path().to_owned()
         }
 
+        /// Plugin `id` installed at `version`, running the script in
+        /// `mode`, whose every start notes its version (see [`ran`]).
+        /// Returns its folder.
+        pub(crate) fn versioned(
+            &self,
+            id: &str,
+            version: &str,
+            mode: &str,
+            declares: &str,
+        ) -> PathBuf {
+            let folder = self.dir.path().join(id);
+            versioned_at(&folder, id, version, mode, declares);
+            folder
+        }
+
+        /// The same, downloaded to wait at `.updates/<id>/<version>/`.
+        pub(crate) fn update(
+            &self,
+            id: &str,
+            version: &str,
+            mode: &str,
+            declares: &str,
+        ) -> PathBuf {
+            let folder = self.dir.path().join(".updates").join(id).join(version);
+            versioned_at(&folder, id, version, mode, declares);
+            folder
+        }
+
         /// Has the lab quit `cx`'s app before its folder goes, which ends
         /// the plugins a host there started.
         pub(crate) fn ends_with(&self, cx: &TestAppContext) {
@@ -955,11 +1106,26 @@ switch ($mode) {
             cx: &mut TestAppContext,
             plugins: impl IntoIterator<Item = (&'a str, PluginSettings)>,
         ) -> (Entity<Host>, Seen) {
+            self.host_from(cx, &[], plugins)
+        }
+
+        /// [`Lab::host`] with `sources` as the registries that are on.
+        fn host_from<'a>(
+            &self,
+            cx: &mut TestAppContext,
+            sources: &[&str],
+            plugins: impl IntoIterator<Item = (&'a str, PluginSettings)>,
+        ) -> (Entity<Host>, Seen) {
             cx.executor().allow_parking();
             self.app.replace(Some(cx.clone()));
             let root = Some(self.dir.path().to_owned());
             let granted = granted(plugins);
-            let host = cx.new(|cx| Host::new(root, granted, cx));
+            let sources = sources.iter().map(|base| base.to_string()).collect();
+            let host = cx.new(|cx| {
+                let mut host = Host::new(root, granted, cx);
+                host.set_registries(sources);
+                host
+            });
             let seen = Seen::default();
             cx.update(|cx| {
                 let seen = Rc::clone(&seen);
@@ -980,6 +1146,61 @@ switch ($mode) {
             });
             (host, seen)
         }
+    }
+
+    /// The script, noting "<version> <PID>" at every start in
+    /// `.ran-<id>.log` in the plugins folder: a plugin's own folder goes
+    /// when an update replaces it, and a file per plugin keeps plugins
+    /// that start at once from writing to the same file.
+    fn versioned_script() -> String {
+        let (start, noted) = if cfg!(windows) {
+            (
+                "Note 'pids' \"$PID\"",
+                r#"Note 'pids' "$PID"
+$version = ([System.IO.File]::ReadAllText((Join-Path $dir 'version'))).Trim()
+$ran = Join-Path $dir "..\.ran-$(Split-Path $dir -Leaf).log"
+[System.IO.File]::AppendAllText($ran, "$version $PID`n")"#,
+            )
+        } else {
+            (
+                "echo $$ >> pids",
+                r#"echo $$ >> pids
+printf '%s %s\n' "$(cat version)" $$ >> "../.ran-$(basename "$PWD").log""#,
+            )
+        };
+        assert!(SCRIPT.1.contains(start), "the script changed");
+        SCRIPT.1.replacen(start, noted, 1)
+    }
+
+    /// Plugin `id` at `version` in `folder`, as [`Lab::versioned`] has it.
+    fn versioned_at(folder: &Path, id: &str, version: &str, mode: &str, declares: &str) {
+        let run = serde_json::to_string(&run(mode)).expect("an argv is JSON");
+        let manifest = format!(
+            "api: 1\nid: {id}\nname: Name of {id}\nversion: \"{version}\"\nrun: {run}\n{declares}"
+        );
+        std::fs::create_dir_all(folder).expect("create the plugin's folder");
+        std::fs::write(folder.join("plugin.yaml"), manifest).expect("write plugin.yaml");
+        std::fs::write(folder.join("version"), version).expect("write its version");
+        std::fs::write(folder.join(SCRIPT.0), versioned_script()).expect("write the plugin");
+    }
+
+    /// The version of each start of versioned plugin `id` so far, in
+    /// order, with its PID.
+    pub(crate) fn ran(lab: &Lab, id: &str) -> Vec<(String, String)> {
+        let log = format!(".ran-{id}.log");
+        let starts = lines(&lab.root(), &log).into_iter().filter_map(|line| {
+            let (version, pid) = line.trim().split_once(' ')?;
+            Some((version.to_owned(), pid.to_owned()))
+        });
+        starts.collect()
+    }
+
+    /// The versions of [`ran`], without the PIDs.
+    fn ran_versions(lab: &Lab, id: &str) -> Vec<String> {
+        ran(lab, id)
+            .into_iter()
+            .map(|(version, _)| version)
+            .collect()
     }
 
     /// Runs the app's tasks until `done`, in real time: a plugin's threads
@@ -2415,6 +2636,7 @@ switch ($mode) {
                 field("port", "Port", FieldKind::Number),
             ],
             run_changed: false,
+            waiting: None,
         };
         assert_eq!(tab_entry(&host, cx, "docker"), expected);
 
@@ -3268,5 +3490,357 @@ switch ($mode) {
         assert_eq!(pids(&unnamed), [""; 0], "a plugin nobody enabled ran");
         assert_eq!(pids(&control), [kept]);
         assert_eq!(notices(&seen), [""; 0]);
+    }
+
+    /// The registry the versioned plugins of spec 0025's tests come from.
+    const REGISTRY: &str = "https://plugins.example.org";
+
+    /// `settings` for a plugin installed from [`REGISTRY`].
+    fn from_registry(settings: PluginSettings) -> PluginSettings {
+        PluginSettings {
+            registry: Some(REGISTRY.into()),
+            ..settings
+        }
+    }
+
+    fn hears_start() -> PluginSettings {
+        from_registry(grant("stay", &[], &[Subscription::Start]))
+    }
+
+    fn update_folder(lab: &Lab, id: &str) -> PathBuf {
+        lab.root().join(".updates").join(id)
+    }
+
+    /// Spec 0025, AC2 (after quitting and starting Tern) and flow 1: at
+    /// the first look, waiting updates are applied before any plugin gets
+    /// its first event, so the process that gets `start` runs the new
+    /// version and none of the old one ever ran. One notice names every
+    /// update applied, and the updates are gone.
+    #[gpui::test]
+    fn waiting_updates_are_applied_at_start_before_any_first_event(cx: &mut TestAppContext) {
+        let lab = Lab::new("updates-at-start");
+        let demo = lab.versioned("demo", "1.0", "stay", "events: [start]\n");
+        lab.update("demo", "1.1", "stay", "events: [start]\n");
+        lab.versioned("lazy", "2.0", "stay", HEARS_PANES);
+        lab.update("lazy", "2.1", "stay", HEARS_PANES);
+        let lazy = from_registry(grant("stay", &[], PANES));
+        let (host, seen) =
+            lab.host_from(cx, &[REGISTRY], [("demo", hears_start()), ("lazy", lazy)]);
+
+        assert_eq!(names(&wait_for_events(cx, &demo, 1)), ["start"]);
+        wait_until(cx, "the start to be noted", |_| {
+            !ran(&lab, "demo").is_empty()
+        });
+        settle(cx);
+        assert_eq!(ran_versions(&lab, "demo"), ["1.1"], "an old version ran");
+        assert_eq!(ran(&lab, "demo")[0].1, pids(&demo)[0]);
+        for (id, version) in [("demo", "1.1"), ("lazy", "2.1")] {
+            let entry = tab_entry(&host, cx, id);
+            assert_eq!(entry.version, version, "{id}");
+            assert_eq!(entry.waiting, None, "{id}");
+            assert!(!update_folder(&lab, id).exists(), "{id}'s update stayed");
+        }
+        assert_eq!(state(&host, cx, "demo"), Some(State::Running));
+
+        open(&host, cx, 1);
+        wait_until(cx, "the lazy plugin's start", |_| {
+            !ran(&lab, "lazy").is_empty()
+        });
+        assert_eq!(ran_versions(&lab, "lazy"), ["2.1"]);
+
+        let notices = notices(&seen);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].starts_with("Updated: "), "{notices:?}");
+        assert!(!notices[0].contains('\n'), "{notices:?}");
+        for named in ["Name of demo 1.1", "Name of lazy 2.1"] {
+            assert!(notices[0].contains(named), "{notices:?}");
+        }
+    }
+
+    /// Spec 0025, AC8 and §Model "A registry that is off or removed": at
+    /// start a waiting update is deleted and not applied when its
+    /// plugin's registry isn't one that is on, when the plugin names no
+    /// registry (copied in by hand: it "never updates"), or when it isn't
+    /// higher than the installed version. The notice names only what was
+    /// applied.
+    #[gpui::test]
+    fn unwanted_updates_are_deleted_at_start_and_not_applied(cx: &mut TestAppContext) {
+        let lab = Lab::new("updates-unwanted");
+        let start = "events: [start]\n";
+        let cases = [
+            ("gone", "1.0", "1.1"),
+            ("by-hand", "1.0", "1.1"),
+            ("equal", "1.0", "1.0.0"),
+            ("lower", "1.0", "0.9"),
+            ("control", "1.0", "1.1"),
+        ];
+        let mut folders = Vec::new();
+        for (id, installed, offered) in cases {
+            folders.push(lab.versioned(id, installed, "stay", start));
+            lab.update(id, offered, "stay", start);
+        }
+        let (host, seen) = lab.host_from(
+            cx,
+            &[REGISTRY],
+            [
+                (
+                    "gone",
+                    PluginSettings {
+                        registry: Some("https://gone.example.org".into()),
+                        ..hears_start()
+                    },
+                ),
+                (
+                    "by-hand",
+                    PluginSettings {
+                        registry: None,
+                        ..hears_start()
+                    },
+                ),
+                ("equal", hears_start()),
+                ("lower", hears_start()),
+                ("control", hears_start()),
+            ],
+        );
+
+        for folder in &folders {
+            wait_for_events(cx, folder, 1);
+        }
+        wait_until(cx, "every start to be noted", |_| {
+            cases.iter().all(|(id, ..)| !ran(&lab, id).is_empty())
+        });
+        for (id, installed, _) in cases.into_iter().take(4) {
+            assert_eq!(ran_versions(&lab, id), [installed], "{id}");
+            assert_eq!(tab_entry(&host, cx, id).version, installed, "{id}");
+            assert_eq!(tab_entry(&host, cx, id).waiting, None, "{id}");
+            assert!(!update_folder(&lab, id).exists(), "{id}'s update stayed");
+        }
+        assert_eq!(ran_versions(&lab, "control"), ["1.1"]);
+        assert_eq!(notices(&seen), ["Updated: Name of control 1.1"]);
+    }
+
+    /// Spec 0025, §Model "Applied only when the plugin isn't running":
+    /// after Tern's start, a look at the folders leaves the update of an
+    /// enabled, running plugin waiting (same process, still the old
+    /// version, and the tab says which version waits), but applies the
+    /// update of a disabled one at once.
+    #[gpui::test]
+    fn a_later_look_applies_only_the_update_of_a_disabled_plugin(cx: &mut TestAppContext) {
+        let lab = Lab::new("updates-later-look");
+        let start = "events: [start]\n";
+        let running = lab.versioned("running", "1.0", "stay", start);
+        let off = lab.versioned("off", "1.0", "stay", start);
+        let disabled = PluginSettings {
+            enabled: false,
+            ..hears_start()
+        };
+        let (host, seen) = lab.host_from(
+            cx,
+            &[REGISTRY],
+            [("running", hears_start()), ("off", disabled)],
+        );
+        let kept = first_pid(cx, &running);
+        wait_for_events(cx, &running, 1);
+
+        lab.update("running", "1.1", "stay", start);
+        lab.update("off", "1.1", "stay", start);
+        look_again(&lab, &host, cx);
+        settle(cx);
+
+        let entry = tab_entry(&host, cx, "running");
+        assert_eq!(entry.version, "1.0");
+        assert_eq!(entry.waiting.as_deref(), Some("1.1"));
+        assert_eq!(state(&host, cx, "running"), Some(State::Running));
+        assert_eq!(pids(&running), [kept], "the running plugin was restarted");
+        assert_eq!(ran_versions(&lab, "running"), ["1.0"]);
+        assert!(update_folder(&lab, "running").join("1.1").is_dir());
+
+        let entry = tab_entry(&host, cx, "off");
+        assert_eq!(entry.version, "1.1");
+        assert_eq!(entry.waiting, None);
+        assert_eq!(entry.state, State::Disabled);
+        assert!(!update_folder(&lab, "off").exists());
+        assert_eq!(pids(&off), [""; 0], "a disabled plugin was started");
+        assert_eq!(notices(&seen), ["Updated: Name of off 1.1"]);
+    }
+
+    /// Spec 0025, AC3: "Never when a plugin's process ends by itself
+    /// between two events: to the user it is still running." A plugin
+    /// whose process exited with status 0 gets its next event as the old
+    /// version, even after another look at the folders.
+    #[gpui::test]
+    fn a_plugin_that_exited_by_itself_gets_its_next_event_as_the_old_version(
+        cx: &mut TestAppContext,
+    ) {
+        let lab = Lab::new("updates-between-events");
+        let once = lab.versioned("once", "1.0", "once", HEARS_PANES);
+        let ticked = from_registry(grant("once", &[], PANES));
+        let (host, seen) = lab.host_from(cx, &[REGISTRY], [("once", ticked)]);
+        open(&host, cx, 1);
+        wait_for_events(cx, &once, 1);
+        wait_until(cx, "the process to exit", |cx| {
+            state(&host, cx, "once") == Some(State::Idle)
+        });
+
+        lab.update("once", "1.1", "once", HEARS_PANES);
+        look_again(&lab, &host, cx);
+        open(&host, cx, 2);
+        assert_eq!(panes(&wait_for_events(cx, &once, 2)), [1, 2]);
+        wait_until(cx, "the second start to be noted", |_| {
+            ran(&lab, "once").len() == 2
+        });
+
+        assert_eq!(ran_versions(&lab, "once"), ["1.0", "1.0"]);
+        assert_eq!(tab_entry(&host, cx, "once").version, "1.0");
+        assert_eq!(tab_entry(&host, cx, "once").waiting.as_deref(), Some("1.1"));
+        assert!(update_folder(&lab, "once").join("1.1").is_dir());
+        assert_eq!(notices(&seen), [""; 0]);
+    }
+
+    /// Spec 0025, AC2 and flow 3: Restart with an update waiting stops
+    /// the old process, puts the update in place and starts the new
+    /// version, which gets `start` again; the update is gone and one
+    /// notice names it.
+    #[gpui::test]
+    fn restart_with_an_update_waiting_starts_the_new_version(cx: &mut TestAppContext) {
+        let lab = Lab::new("updates-restart");
+        let start = "events: [start]\n";
+        let demo = lab.versioned("demo", "1.0", "stay", start);
+        let (host, seen) = lab.host_from(cx, &[REGISTRY], [("demo", hears_start())]);
+        let old = first_pid(cx, &demo);
+        wait_for_events(cx, &demo, 1);
+        lab.update("demo", "1.1", "stay", start);
+        look_again(&lab, &host, cx);
+        assert_eq!(tab_entry(&host, cx, "demo").waiting.as_deref(), Some("1.1"));
+
+        host.update(cx, |host, cx| host.restart_plugin("demo", cx));
+        // The old process's grace is polled on executor timers, which the
+        // test clock fires only when it is moved.
+        wait_until(cx, "the new version to start", |cx| {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            ran(&lab, "demo").len() == 2
+        });
+        wait_gone(&old, "the old version");
+        assert_eq!(ran_versions(&lab, "demo"), ["1.0", "1.1"]);
+        // The folder is the new version's: only its own start is in it.
+        assert_eq!(names(&wait_for_events(cx, &demo, 1)), ["start"]);
+        assert_eq!(pids(&demo), [ran(&lab, "demo")[1].1.clone()]);
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.1");
+        assert_eq!(entry.waiting, None);
+        assert_eq!(state(&host, cx, "demo"), Some(State::Running));
+        assert!(!update_folder(&lab, "demo").exists());
+        assert_eq!(notices(&seen), ["Updated: Name of demo 1.1"]);
+    }
+
+    /// Spec 0025, AC4 and §Model: an update whose `run` differs from the
+    /// confirmed one is applied at start but not started; the tab asks
+    /// for the confirmation again, a right the new version adds is off,
+    /// and the notice names the plugin in a second line.
+    #[gpui::test]
+    fn an_update_with_another_run_is_applied_but_waits_for_its_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        let lab = Lab::new("updates-new-run");
+        let start = "events: [start]\n";
+        let demo = lab.versioned("demo", "1.0", "stay", start);
+        lab.update(
+            "demo",
+            "1.1",
+            "once",
+            "events: [start]\nrights: [pane_info]\n",
+        );
+        let control = lab.versioned("control", "1.0", "stay", start);
+        let (host, seen) = lab.host_from(
+            cx,
+            &[REGISTRY],
+            [("demo", hears_start()), ("control", hears_start())],
+        );
+        wait_for_events(cx, &control, 1);
+        settle(cx);
+
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.1");
+        assert!(entry.run_changed);
+        assert_eq!(entry.run, run("once"));
+        assert!(!update_folder(&lab, "demo").exists());
+        assert_eq!(pids(&demo), [""; 0], "a new command line ran unconfirmed");
+        assert!(ran(&lab, "demo").is_empty(), "a new command line ran");
+        let holds = host.read_with(cx, |host, _| {
+            let ix = host.index("demo").expect("demo is found");
+            host.holds(ix, Right::PaneInfo)
+        });
+        assert!(!holds, "a right the update added is on");
+
+        let notices = notices(&seen);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let lines: Vec<&str> = notices[0].lines().collect();
+        assert_eq!(lines.len(), 2, "{notices:?}");
+        assert_eq!(lines[0], "Updated: Name of demo 1.1");
+        assert!(lines[1].contains("Name of demo"), "{notices:?}");
+        assert!(!lines[1].contains("control"), "{notices:?}");
+    }
+
+    /// Spec 0025, flow 1: "A swap that fails leaves the installed version
+    /// in place, keeps the update waiting and shows a notice." The plugin
+    /// starts as the old version, and the tab says the update waits.
+    #[gpui::test]
+    fn a_swap_that_fails_at_start_keeps_the_old_version_and_the_update(cx: &mut TestAppContext) {
+        let lab = Lab::new("updates-swap-fails");
+        let start = "events: [start]\n";
+        let demo = lab.versioned("demo", "1.0", "stay", start);
+        lab.update("demo", "1.1", "stay", start);
+        let Some(_blocked) = updates::tests::block_swap(&lab.root(), "demo") else {
+            eprintln!("skipped: a folder can't be made to refuse a move here");
+            return;
+        };
+        let (host, seen) = lab.host_from(cx, &[REGISTRY], [("demo", hears_start())]);
+
+        wait_for_events(cx, &demo, 1);
+        wait_until(cx, "the start to be noted", |_| {
+            !ran(&lab, "demo").is_empty()
+        });
+        assert_eq!(ran_versions(&lab, "demo"), ["1.0"]);
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.0");
+        assert_eq!(entry.waiting.as_deref(), Some("1.1"));
+        assert!(update_folder(&lab, "demo").join("1.1").is_dir());
+        let notices = notices(&seen);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("Name of demo"), "{notices:?}");
+        assert!(!notices[0].starts_with("Updated"), "{notices:?}");
+    }
+
+    /// Spec 0025, §Model, the third moment: a waiting update is put in
+    /// place "at once, when the plugin is disabled", once its process is
+    /// gone, without another look at the folders.
+    #[gpui::test]
+    fn disabling_a_plugin_applies_its_waiting_update_at_once(cx: &mut TestAppContext) {
+        let lab = Lab::new("updates-on-disable");
+        let start = "events: [start]\n";
+        let demo = lab.versioned("demo", "1.0", "stay", start);
+        let (host, _seen) = lab.host_from(cx, &[REGISTRY], [("demo", hears_start())]);
+        let old = first_pid(cx, &demo);
+        lab.update("demo", "1.1", "stay", start);
+        look_again(&lab, &host, cx);
+        assert_eq!(tab_entry(&host, cx, "demo").waiting.as_deref(), Some("1.1"));
+
+        let disabled = PluginSettings {
+            enabled: false,
+            ..hears_start()
+        };
+        regrant(&host, cx, [("demo", disabled)]);
+        wait_gone(&old, "the disabled plugin");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && update_folder(&lab, "demo").exists() {
+            settle(cx);
+        }
+        assert!(
+            !update_folder(&lab, "demo").exists(),
+            "the update still waits"
+        );
+        let entry = tab_entry(&host, cx, "demo");
+        assert_eq!(entry.version, "1.1");
+        assert_eq!(entry.waiting, None);
     }
 }

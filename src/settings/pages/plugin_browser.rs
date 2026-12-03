@@ -93,7 +93,8 @@ pub struct PluginBrowser {
     adding: Option<RegistryEntry>,
     /// The download of each plugin being installed, by ID.
     transfers: HashMap<String, Arc<Transfer>>,
-    /// The version of each plugin's downloaded update, by ID.
+    /// The version of each plugin's downloaded update, by ID: what the
+    /// host found, and what this browser downloaded since.
     waiting: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -136,7 +137,6 @@ impl PluginBrowser {
             _subscriptions: subscriptions,
         };
         browser.sync_sources(cx);
-        browser.look_for_waiting(cx);
         browser
     }
 
@@ -247,39 +247,6 @@ impl PluginBrowser {
         for base in bases {
             self.fetch(&base, cx);
         }
-    }
-
-    /// Reads which updates are already downloaded, off the UI thread.
-    fn look_for_waiting(&mut self, cx: &mut Context<Self>) {
-        let Some(root) = plugins::root() else {
-            return;
-        };
-        let found = cx.background_spawn(async move {
-            let mut waiting = HashMap::new();
-            for plugin in std::fs::read_dir(root.join(install::UPDATES))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let version = std::fs::read_dir(plugin.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .find_map(|version| version.file_name().into_string().ok());
-                if let (Ok(id), Some(version)) = (plugin.file_name().into_string(), version) {
-                    waiting.insert(id, version);
-                }
-            }
-            waiting
-        });
-        cx.spawn(async move |this, cx| {
-            let found = found.await;
-            let _ = this.update(cx, |this, cx| {
-                this.waiting.extend(found);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// The installed plugins' versions, by ID.
@@ -613,6 +580,14 @@ impl Render for PluginBrowser {
         let muted = cx.theme().muted_foreground;
         let filter = self.filter.read(cx).value().trim().to_lowercase();
         let installed = self.installed(cx);
+        if let Some(host) = &self.host {
+            for plugin in host.read(cx).plugins() {
+                match plugin.waiting {
+                    Some(version) => self.waiting.insert(plugin.id, version),
+                    None => self.waiting.remove(&plugin.id),
+                };
+            }
+        }
         let mut body = div().flex().flex_col().gap(px(8.)).child(self.bar(cx));
         if self.registries_open {
             body = body.child(self.registries(cx));

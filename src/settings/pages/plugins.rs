@@ -418,6 +418,40 @@ impl SettingsView {
                     .child(origin)
             }))
             .children(self.plugin_rights(ix, &plugin, &entry, cx));
+        if let Some(version) = &plugin.waiting {
+            let id = plugin.id.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("plugin-update-waiting-{ix}"))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_sm()
+                            .child(format!(
+                                "Version {version} is downloaded. It is used after a restart \
+                                 of the plugin or of Tern."
+                            )),
+                    )
+                    .when(enabled, |row| {
+                        row.child(
+                            Button::new(("plugin-update-restart", ix))
+                                .debug_selector(move || format!("plugin-update-restart-{ix}"))
+                                .label("Restart")
+                                .xsmall()
+                                .outline()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(host) = &this.host {
+                                        host.update(cx, |host, cx| host.restart_plugin(&id, cx));
+                                    }
+                                })),
+                        )
+                    }),
+            );
+        }
         if plugin.run_changed {
             let listed = plugin.clone();
             card = card.child(
@@ -425,7 +459,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_sm().child(
+                    .child(div().flex_1().min_w(px(0.)).text_sm().child(
                         "Its command line changed since you enabled it, so it doesn't start \
                          until you confirm the new one.",
                     ))
@@ -1141,5 +1175,136 @@ mod tests {
         screen.click("settings-tab-Plugins");
         wait_for_version(&mut screen, &host, "1.5");
         assert_eq!(listed(&mut screen), docker("1.5"));
+    }
+
+    const REGISTRY: &str = "https://plugins.example.org";
+
+    /// Plugins `demo` and `plain` 1.0 from [`REGISTRY`], enabled and
+    /// running, with `demo` 1.1 downloaded after Tern's start: the config
+    /// and the host.
+    fn update_downloaded(lab: &Lab, cx: &mut TestAppContext) -> (Config, Entity<Host>) {
+        use crate::plugins::Subscription::Start;
+        use crate::plugins::tests::{grant, ran};
+        let mut config = Config::default();
+        for id in ["demo", "plain"] {
+            lab.versioned(id, "1.0", "stay", "events: [start]\n");
+            let entry = PluginSettings {
+                registry: Some(REGISTRY.into()),
+                ..grant("stay", &[], &[Start])
+            };
+            config.plugins.insert(id.into(), entry);
+        }
+        lab.ends_with(cx);
+        let granted = config.plugins.clone();
+        let host = cx.new(|cx| {
+            let mut host = Host::new(Some(lab.root()), granted, cx);
+            host.set_registries(vec![REGISTRY.into()]);
+            host
+        });
+        host.update(cx, |host, cx| host.discover(cx));
+        // A process is running before its script is: wait for each to
+        // note its start, which it does before it reads `start`.
+        wait_until(cx, "both plugins to run", |_| {
+            ran(lab, "demo").len() == 1 && ran(lab, "plain").len() == 1
+        });
+        lab.update("demo", "1.1", "stay", "events: [start]\n");
+        (config, host)
+    }
+
+    /// Selects the Plugins tab, which looks at the folders again, and
+    /// waits until the host knows the downloaded update.
+    fn show_update(screen: &mut Screen, host: &Entity<Host>) {
+        screen.click("settings-tab-Plugins");
+        wait_until(screen.cx, "the update to be found", |cx| {
+            host.read_with(cx, |host, _| {
+                host.plugins().iter().any(|plugin| plugin.waiting.is_some())
+            })
+        });
+        draw(screen);
+    }
+
+    /// Spec 0025, "What the user sees" and AC2: a plugin with a waiting
+    /// update shows "Version x.y is downloaded…" with Restart, and one
+    /// without shows neither. Restart there starts the new version, and
+    /// the hint goes.
+    #[gpui::test]
+    fn a_downloaded_update_shows_its_hint_and_restart_only_on_its_plugin(cx: &mut TestAppContext) {
+        use crate::plugins::tests::ran;
+        let lab = Lab::new("settings-plugin-update");
+        let (config, host) = update_downloaded(&lab, cx);
+        let mut screen = open_screen_on(config, Some(host.clone()), cx);
+        screen.cx.simulate_resize(gpui::size(px(1050.), px(1100.)));
+        show_update(&mut screen, &host);
+
+        let ids: Vec<String> = host.read_with(screen.cx, |host, _| {
+            host.plugins().into_iter().map(|plugin| plugin.id).collect()
+        });
+        assert_eq!(ids, ["demo", "plain"]);
+        assert!(screen.cx.debug_bounds("plugin-update-waiting-0").is_some());
+        assert!(screen.cx.debug_bounds("plugin-update-restart-0").is_some());
+        assert!(screen.cx.debug_bounds("plugin-update-waiting-1").is_none());
+        assert!(screen.cx.debug_bounds("plugin-update-restart-1").is_none());
+        let waiting = screen.view.update(screen.cx, |view, cx| {
+            let listed = view.listed_plugins(cx);
+            listed
+                .into_iter()
+                .map(|plugin| plugin.waiting)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(waiting, [Some("1.1".to_owned()), None]);
+
+        screen.click("plugin-update-restart-0");
+        // The old process's grace is polled on executor timers, which the
+        // test clock fires only when it is moved.
+        wait_until(screen.cx, "the new version to start", |cx| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            ran(&lab, "demo").len() == 2
+        });
+        let versions: Vec<String> = ran(&lab, "demo").into_iter().map(|(v, _)| v).collect();
+        assert_eq!(versions, ["1.0", "1.1"]);
+        assert_eq!(
+            ran(&lab, "plain").len(),
+            1,
+            "Restart touched another plugin"
+        );
+        wait_until(screen.cx, "the hint to go", |cx| {
+            host.read_with(cx, |host, _| {
+                host.plugins().iter().all(|plugin| plugin.waiting.is_none())
+            })
+        });
+        draw(&mut screen);
+        assert!(screen.cx.debug_bounds("plugin-update-waiting-0").is_none());
+        assert!(screen.cx.debug_bounds("plugin-update-restart-0").is_none());
+        assert_eq!(
+            listed(&mut screen),
+            [
+                ("Name of demo".to_owned(), "1.1".to_owned()),
+                ("Name of plain".to_owned(), "1.0".to_owned())
+            ]
+        );
+        assert!(
+            screen.changes.borrow().is_empty(),
+            "Restart wrote the config"
+        );
+    }
+
+    /// The hint and its Restart stay inside the page at the widths the
+    /// other Plugins tab tests check (700 and 575 px), as the card's
+    /// header and details do.
+    #[gpui::test]
+    fn a_downloaded_updates_hint_and_restart_fit_a_narrow_page(cx: &mut TestAppContext) {
+        let lab = Lab::new("settings-plugin-update-narrow");
+        let (config, host) = update_downloaded(&lab, cx);
+        let mut screen = open_screen_on(config, Some(host.clone()), cx);
+        show_update(&mut screen, &host);
+        for width in [700., 575.] {
+            screen.cx.simulate_resize(gpui::size(px(width), px(1100.)));
+            draw(&mut screen);
+            for key in ["plugin-update-waiting-0", "plugin-update-restart-0"] {
+                let bounds = screen.cx.debug_bounds(key).expect(key);
+                assert!(bounds.right() <= px(width), "{key} at {width}: {bounds:?}");
+            }
+        }
     }
 }

@@ -249,6 +249,20 @@ pub fn label(base: &str) -> String {
     shown(base.strip_prefix("https://").unwrap_or(base), 200)
 }
 
+/// The base URLs of the registries that are on, the ones a plugin may be
+/// updated from (spec 0025). An added registry whose entry isn't valid
+/// is never one.
+pub fn sources(registries: &crate::config::PluginRegistries) -> Vec<String> {
+    let official = registries.official_on().then(|| OFFICIAL.to_owned());
+    let others = registries
+        .others
+        .iter()
+        .filter(|entry| entry.enabled)
+        .filter_map(|entry| Registry::added(&entry.url, &entry.key).ok())
+        .map(|registry| registry.base);
+    official.into_iter().chain(others).collect()
+}
+
 /// The systems a version may name in `os`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {

@@ -128,7 +128,8 @@ days before any Tern installs it by itself.
 
 ### Module surface
 
-- `plugins::updates`: `waiting(plugins_dir) -> Vec<Waiting>`, `apply(id, plugins_dir) -> Result<Applied, String>` (blocking, off the UI thread; the caller made sure no process runs), `due(now, state) -> bool`
+- `plugins::updates`: `waiting(plugins_dir) -> Vec<Waiting>`, `prune(plugins_dir, wanted) -> Vec<Waiting>`, `apply(id, plugins_dir) -> Result<Option<Version>, String>` (blocking, off the UI thread; the caller made sure no process runs), `discard(plugins_dir, id)`, `due(now, state) -> bool`
+- `Host::set_registries(sources)`: the registries that are on, so discovery keeps only their plugins' updates
 - `plugins::install::stage(&Registry, id, &Offered, key, plugins_dir)`: spec 0024's steps 1 to 4 into `.updates`
 - `Host::discover` calls `apply` for every waiting update before it lists; `Host` doesn't own the schedule
 

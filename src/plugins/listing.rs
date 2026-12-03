@@ -4,7 +4,7 @@
 
 use super::manifest::{Field, Right, Subscription};
 use super::{Host, HostEvent, State};
-use gpui::{Context, Task};
+use gpui::{AppContext, Context, Task};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,9 @@ pub struct ListedPlugin {
     /// Enabled for a command line the manifest no longer has: it isn't
     /// started until the user confirms the new one (TM-plug-12).
     pub run_changed: bool,
+    /// The version of its downloaded update, used after a restart of the
+    /// plugin or of Tern (spec 0025).
+    pub waiting: Option<String>,
 }
 
 impl Host {
@@ -58,6 +61,7 @@ impl Host {
                             .collect(),
                         run_changed: granted
                             .is_some_and(|granted| granted.enabled && granted.run != manifest.run),
+                        waiting: self.waiting.get(&plugin.id).map(ToString::to_string),
                     },
                     Err(_) => ListedPlugin {
                         id: plugin.id.clone(),
@@ -70,6 +74,7 @@ impl Host {
                         events: Vec::new(),
                         fields: Vec::new(),
                         run_changed: false,
+                        waiting: self.waiting.get(&plugin.id).map(ToString::to_string),
                     },
                 };
                 Some(listed)
@@ -79,11 +84,17 @@ impl Host {
 
     /// Restart on the Plugins tab: a running process is killed with what
     /// it started, a stopped plugin takes its events again, and one that
-    /// hears `start` gets it (flow 6).
+    /// hears `start` gets it (flow 6). A waiting update is applied in
+    /// between, once the old process is gone (spec 0025, flow 3).
     pub fn restart_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(ix) = self.index(id).filter(|ix| self.enabled(*ix)) else {
             return;
         };
+        if self.waiting.contains_key(id) && self.root.is_some() {
+            self.log(ix, "restarted by the user to apply its update".into(), cx);
+            self.apply_waiting(id, cx);
+            return;
+        }
         let plugin = &mut self.plugins[ix];
         plugin.queue.clear();
         // Dropping the process kills its tree; its late messages carry an
@@ -95,6 +106,36 @@ impl Host {
         cx.emit(HostEvent::Restarted(id.to_owned()));
         cx.emit(HostEvent::PanelsChanged);
         cx.notify();
+    }
+
+    /// Halts `id` and puts its waiting update in place (spec 0025, flows 3
+    /// and the disable moment). The look at the folders that follows starts
+    /// it anew if it is enabled, from the new version or the old.
+    pub(super) fn apply_waiting(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let halted = self.halt(id, cx);
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            halted.await;
+            let applied = cx
+                .background_spawn({
+                    let (id, root) = (id.clone(), root.clone());
+                    async move { super::updates::apply(&id, &root) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let applied = applied.map(|version| version.map(|version| (id.clone(), version)));
+                let (applied, failed) = match applied {
+                    Ok(applied) => (applied.into_iter().collect(), Vec::new()),
+                    Err(reason) => (Vec::new(), vec![(id.clone(), reason)]),
+                };
+                this.discover(cx);
+                this.updated(applied, failed, cx);
+            });
+        })
+        .detach();
     }
 
     /// Ends `id`'s process so that its folder can be replaced or removed

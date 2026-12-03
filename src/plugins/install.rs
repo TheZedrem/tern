@@ -326,21 +326,39 @@ fn patiently(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 }
 
 /// Step 5's moves: the old folder aside, the staged one in its place,
-/// the old one gone. A rename over an existing folder fails on Windows,
-/// hence the detour. On a failure the old folder is back.
+/// the old one gone. On a failure the old folder is back and nothing is
+/// left staged.
 pub fn swap(id: &str, root: &Path) -> Result<(), String> {
-    let (installed, new, old) = (root.join(id), new_folder(root, id), old_folder(root, id));
+    let new = new_folder(root, id);
+    let swapped = swap_from(id, root, &new);
+    match swapped {
+        Err(_) => {
+            let _ = fs::remove_dir_all(&new);
+        }
+        // An update downloaded for what was there before is not one for
+        // this version, which may come from another registry.
+        Ok(()) => {
+            let _ = fs::remove_dir_all(root.join(UPDATES).join(id));
+        }
+    }
+    swapped
+}
+
+/// [`swap`] with the new version taken from `new`, which stays where it
+/// is if the swap fails. A rename over an existing folder fails on
+/// Windows, hence the detour through `.<id>.old`.
+pub(super) fn swap_from(id: &str, root: &Path, new: &Path) -> Result<(), String> {
+    let (installed, old) = (root.join(id), old_folder(root, id));
     let had = installed.exists();
     if had {
         let _ = fs::remove_dir_all(&old);
         patiently(|| fs::rename(&installed, &old))
             .map_err(|error| format!("the installed version couldn't be moved away: {error}"))?;
     }
-    if let Err(error) = patiently(|| fs::rename(&new, &installed)) {
+    if let Err(error) = patiently(|| fs::rename(new, &installed)) {
         if had {
             let _ = patiently(|| fs::rename(&old, &installed));
         }
-        let _ = fs::remove_dir_all(&new);
         return Err(format!("the new version couldn't be put in place: {error}"));
     }
     let _ = patiently(|| match fs::remove_dir_all(&old) {
